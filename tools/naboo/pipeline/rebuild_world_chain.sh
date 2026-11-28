@@ -18,7 +18,10 @@ step bsp; py tools/write_collision_bsp.py export/city naboo_theed 2>&1 | grep -i
 step routes; py tools/make_bot_routes.py export/city naboo_theed export/city/botroutes/naboo_theed.wnt 400 2>&1 | tail -1 | tee -a "$L"
 step spawns; py tools/centre_spawns.py export/city naboo_theed export/city/objects.json export/city/botroutes/naboo_theed.wnt 2>&1 | tail -1 | tee -a "$L"
 step bsp2; py tools/write_collision_bsp.py export/city naboo_theed 2>&1 | grep -i "\"spawns\"\|bytes\|Traceback" | tee -a "$L"
-cp q3base/base/maps/naboo_theed_own.bsp $G/maps/naboo_theed.bsp; cp export/city/botroutes/naboo_theed.wnt $G/botroutes/
+cp q3base/base/maps/naboo_theed_own.bsp $G/maps/naboo_theed.bsp
+# shared collision (bsp_writer.shared_collision): the .tcol beside the .bsp; without it, no stale one left behind
+if [ -f q3base/base/maps/naboo_theed.tcol ]; then cp q3base/base/maps/naboo_theed.tcol $G/maps/; else rm -f $G/maps/naboo_theed.tcol; fi
+cp export/city/botroutes/naboo_theed.wnt $G/botroutes/
 step glow_lights; py tools/glow_lights.py $G naboo_theed 2>&1 | tail -1 | tee -a "$L"
 step lamp_occlusion; py tools/bake_lamp_occlusion.py $G naboo_theed export/city 2>&1 | tail -1 | tee -a "$L"
 step floorcheck; py tools/visual_vs_collision.py $G naboo_theed city 60000 2>&1 | grep -a "within_64\|no_collision" | tee -a "$L"
