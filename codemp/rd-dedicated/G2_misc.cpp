@@ -25,6 +25,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include "qcommon/MiniHeap.h"
 #include "server/server.h"
 #include "ghoul2/g2_local.h"
+#include "qcommon/com_profile.h"
 
 #include "tr_local.h"
 #ifdef _G2_GORE
@@ -406,6 +407,7 @@ void R_TransformEachSurface( const mdxmSurface_t *surface, vec3_t scale, IHeapAl
 
 	// whip through and actually transform each vertex
 	const int numVerts = surface->numVerts;
+	com_prof.g2Verts[Com_ProfG2Ctx()] += numVerts;
 	v = (mdxmVertex_t *) ((byte *)surface + surface->ofsVerts);
 	mdxmVertexTexCoord_t *pTexCoords = (mdxmVertexTexCoord_t *) &v[numVerts];
 
