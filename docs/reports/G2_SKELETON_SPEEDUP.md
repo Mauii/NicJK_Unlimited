@@ -149,7 +149,23 @@ Ghoul2. Bot AI is unchanged, as expected.
   each (`tools/server_perf_interleave.ps1` with one setting), `g2_fastBones 1 g2_fastBonesVerify 1`
   from the start:
 
-VERIFY_TABLE
+| Map | Saber system | sv_fps | Bone poses compared | differences | Collision surfaces compared | differences | Model lookups compared | differences |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| naboo_theed | default | 40 | 2,997,040 | 0 | 343,318 | 0 | 11,812,087 | 0 |
+| naboo_theed | `g_mb2manualblock 1` | 40 | 3,859,185 | 0 | 608,269 | 0 | 12,042,933 | 0 |
+| naboo_theed | `g_jk2_102sabersystem 1` | 20 | 229,294 | 0 | 0 (*) | 0 | 4,427,620 | 0 |
+| mp/ffa3 | default | 40 | 6,916,964 | 0 | 2,329,466 | 0 | 12,463,582 | 0 |
+| mp/ffa3 | `g_mb2manualblock 1` | 40 | 8,961,124 | 0 | 3,390,596 | 0 | 12,836,052 | 0 |
+| mp/ffa3 | `g_jk2_102sabersystem 1` | 20 | 414,198 | 0 | 0 (*) | 0 | 4,687,249 | 0 |
+
+"Compared" counts only results that would have been reused (the rest are computed anyway). (*) The
+JK2 1.02 saber system does not run Ghoul2 hit tests (no collision surfaces were transformed at all),
+so only bolts and animation calls are exercised there. The bots fought throughout (several hundred
+kill-related log lines per run).
+
+The client renderers were rebuilt (Release: rd-vulkan, rd-nicjk, rd-rend2, cgame, ui, client) to
+check that the shared header change (`com_profile.h`) compiles; their Ghoul2 code is unchanged, so
+their output cannot differ.
 
 ## 6. Limitations and notes
 
