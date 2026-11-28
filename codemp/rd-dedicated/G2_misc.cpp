@@ -386,6 +386,9 @@ int G2_DecideTraceLod(CGhoul2Info &ghoul2, int useLod)
 	return returnLod;
 }
 
+int G2_VertCacheBegin( CBoneCache *bc, const mdxmSurface_t *surface, const float *scale, float *dest );	// tr_ghoul2.cpp
+void G2_VertCacheEnd( CBoneCache *bc, const mdxmSurface_t *surface, const float *scale, const float *verts, int begin );
+
 void R_TransformEachSurface( const mdxmSurface_t *surface, vec3_t scale, IHeapAllocator *G2VertSpace, size_t *TransformedVertsArray,CBoneCache *boneCache)
 {
 	int				 j, k;
@@ -403,6 +406,13 @@ void R_TransformEachSurface( const mdxmSurface_t *surface, vec3_t scale, IHeapAl
 	if (!TransformedVerts)
 	{
 		Com_Error(ERR_DROP, "Ran out of transform space for Ghoul2 Models. Adjust MiniHeapSize in SV_SpawnServer.\n");
+	}
+
+	// g2_fastBones: copy the last transform of this surface when it is provably identical
+	const int vertCache = G2_VertCacheBegin(boneCache, surface, scale, TransformedVerts);
+	if (vertCache == 1)
+	{
+		return;
 	}
 
 	// whip through and actually transform each vertex
@@ -495,6 +505,11 @@ void R_TransformEachSurface( const mdxmSurface_t *surface, vec3_t scale, IHeapAl
 
 			v++;// = (mdxmVertex_t *)&v->weights[/*v->numWeights*/surface->maxVertBoneWeights];
 		}
+	}
+
+	if (vertCache >= 0)
+	{	// g2_fastBones: keep this transform (and compare it under g2_fastBonesVerify)
+		G2_VertCacheEnd(boneCache, surface, scale, TransformedVerts, vertCache);
 	}
 }
 

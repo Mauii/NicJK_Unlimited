@@ -269,6 +269,10 @@ static struct {
 	uint64_t	checks;		// g2_fastBonesVerify: reusable poses that were computed again and compared
 	uint64_t	diffs;		// ... of which differed (must stay 0)
 	uint64_t	diffWords;	// floats / fields that differed
+	uint64_t	surfMade;	// collision surfaces transformed while g2_fastBones was on
+	uint64_t	surfReused;	// collision surfaces copied from the last identical transform
+	uint64_t	surfChecks;	// g2_fastBonesVerify: reusable surfaces transformed again and compared
+	uint64_t	surfDiffs;	// ... of which differed (must stay 0)
 } g2Fast;
 
 class CBoneCache;
@@ -446,6 +450,10 @@ public:
 			mFinalBones[i].keyValid = false;
 			mFinalBones[i].outValid = false;
 		}
+		for (size_t i = 0; i < mVertCache.size(); i++)
+		{
+			mVertCache[i].valid = false;
+		}
 	}
 //rww - RAGDOLL_BEGIN
 	void SmoothLow(int index)
@@ -564,6 +572,19 @@ public:
 	bool			mKeysUsable;	// false after a touch evaluated by the original code
 	const mdxaHeader_t *mKeyHeader;	// animation file the stored poses belong to
 	const model_t	*mKeyMod;
+
+	// g2_fastBones: the last collision transform of each surface (index = thisSurfaceIndex)
+	struct SVertCache
+	{
+		const mdxmSurface_t	*surface;		// mesh the entry belongs to (NULL = empty)
+		std::vector<int>	bones;			// bones the vertex weights read
+		std::vector<unsigned int> boneVers;	// their outVer when verts were made
+		float				scale[3];
+		bool				valid;			// verts / boneVers / scale describe one transform
+		std::vector<float>	verts;			// numVerts * 5, as R_TransformEachSurface writes them
+		SVertCache() : surface(NULL), valid(false) { scale[0] = scale[1] = scale[2] = 0.0f; }
+	};
+	std::vector<SVertCache> mVertCache;
 
 	CBoneCache(const model_t *amod,const mdxaHeader_t *aheader) :
 		header(aheader),
@@ -4255,13 +4276,125 @@ g2_fastBones counters: bones posed, poses reused, and with g2_fastBonesVerify th
 that were computed again and compared bit by bit (differences must stay 0).
 ==============
 */
+/*
+==============
+G2_VertCacheBegin / G2_VertCacheEnd
+
+g2_fastBones for the collision transform (R_TransformEachSurface). The transformed vertices of a
+surface are a pure function of the mesh, the scale and the final matrices of the bones its vertex
+weights read. Every final matrix made under g2_fastBones carries a version that changes whenever
+the matrix changes bitwise, so if the surface, the scale bits and the versions of all those bones
+equal the ones of the stored transform, the stored vertices are exactly what the transform would
+write again, and they are copied into the freshly allocated vertex space (allocation unchanged).
+
+G2_VertCacheBegin first evaluates exactly the bones the vertex loop would evaluate (in another
+order, which cannot change a pose: each bone depends only on its parent chain and its own entry).
+Returns 0: transform as usual (call G2_VertCacheEnd after), 1: dest was filled, 2: reusable but
+g2_fastBonesVerify is on (transform as usual, G2_VertCacheEnd compares), -1: g2_fastBones off.
+==============
+*/
+int G2_VertCacheBegin( CBoneCache *bc, const mdxmSurface_t *surface, const float *scale, float *dest )
+{
+	if ( !bc || !bc->mFastMode ) {
+		return -1;
+	}
+	const int si = surface->thisSurfaceIndex;
+	if ( si < 0 ) {
+		return -1;
+	}
+	if ( (int)bc->mVertCache.size() <= si ) {
+		bc->mVertCache.resize( si + 1 );
+	}
+	CBoneCache::SVertCache &vc = bc->mVertCache[si];
+	if ( vc.surface != surface ) {
+		// bones read by the vertex weights (static mesh data), each once
+		const int *piBoneReferences = (const int *)( (const byte *)surface + surface->ofsBoneReferences );
+		const mdxmVertex_t *v = (const mdxmVertex_t *)( (const byte *)surface + surface->ofsVerts );
+		std::vector<char> seen( bc->mFinalBones.size(), 0 );
+		vc.bones.clear();
+		for ( int j = 0; j < surface->numVerts; j++, v++ ) {
+			const int n = G2_GetVertWeights( v );
+			for ( int k = 0; k < n; k++ ) {
+				const int b = piBoneReferences[G2_GetVertBoneIndex( v, k )];
+				if ( b >= 0 && b < (int)seen.size() ) {
+					if ( !seen[b] ) {
+						seen[b] = 1;
+						vc.bones.push_back( b );
+					}
+				} else {
+					vc.bones.push_back( b );	// out of range: the original would read it as well; never reused
+				}
+			}
+		}
+		vc.boneVers.assign( vc.bones.size(), 0 );
+		vc.surface = surface;
+		vc.valid = false;
+	}
+	bool reusable = vc.valid && !memcmp( vc.scale, scale, sizeof( vc.scale ) );
+	for ( size_t i = 0; i < vc.bones.size(); i++ ) {
+		const int b = vc.bones[i];
+		if ( b < 0 || b >= (int)bc->mFinalBones.size() ) {
+			reusable = false;
+			continue;	// left to the original loop
+		}
+		bc->Eval( b );
+		if ( bc->mFinalBones[b].outVer != vc.boneVers[i] || !bc->mFinalBones[b].outValid ) {
+			reusable = false;
+		}
+	}
+	if ( !reusable ) {
+		return 0;
+	}
+	if ( bc->mVerify ) {
+		return 2;
+	}
+	memcpy( dest, &vc.verts[0], vc.verts.size() * sizeof( float ) );
+	g2Fast.surfReused++;
+	com_prof.g2VertsReused[Com_ProfG2Ctx()] += surface->numVerts;
+	return 1;
+}
+
+void G2_VertCacheEnd( CBoneCache *bc, const mdxmSurface_t *surface, const float *scale, const float *verts, int begin )
+{
+	CBoneCache::SVertCache &vc = bc->mVertCache[surface->thisSurfaceIndex];
+	const size_t n = (size_t)surface->numVerts * 5;
+	g2Fast.surfMade++;
+	if ( begin == 2 ) {
+		g2Fast.surfChecks++;
+		if ( vc.verts.size() != n || memcmp( &vc.verts[0], verts, n * sizeof( float ) ) ) {
+			g2Fast.surfDiffs++;
+			if ( g2Fast.surfDiffs <= 10 ) {
+				Com_Printf( "G2FAST verify DIFF: collision surface %d of %s\n", surface->thisSurfaceIndex, bc->mod ? bc->mod->name : "?" );
+			}
+		}
+	}
+	vc.verts.assign( verts, verts + n );
+	memcpy( vc.scale, scale, sizeof( vc.scale ) );
+	bool ok = true;
+	for ( size_t i = 0; i < vc.bones.size(); i++ ) {
+		const int b = vc.bones[i];
+		if ( b < 0 || b >= (int)bc->mFinalBones.size() || !bc->mFinalBones[b].outValid ) {
+			ok = false;
+			break;
+		}
+		vc.boneVers[i] = bc->mFinalBones[b].outVer;
+	}
+	vc.valid = ok && n > 0;
+}
+
+extern uint64_t g2FastLookupChecks, g2FastLookupDiffs;
 void G2_FastBonesReport( const char *why )
 {
 	if ( !g2Fast.evals && !g2Fast.reused ) {
 		return;
 	}
 	const uint64_t total = g2Fast.evals + g2Fast.reused;
-	Com_Printf( "G2FAST %s: bone poses %llu, reused %llu (%.1f%%), verify checks %llu, differences %llu (%llu values)\n",
+	Com_Printf( "G2FAST %s: bone poses %llu, reused %llu (%.1f%%), verify checks %llu, differences %llu (%llu values); model lookups checked %llu, differences %llu\n",
 		why, (unsigned long long)total, (unsigned long long)g2Fast.reused, total ? 100.0 * g2Fast.reused / total : 0.0,
-		(unsigned long long)g2Fast.checks, (unsigned long long)g2Fast.diffs, (unsigned long long)g2Fast.diffWords );
+		(unsigned long long)g2Fast.checks, (unsigned long long)g2Fast.diffs, (unsigned long long)g2Fast.diffWords,
+		(unsigned long long)g2FastLookupChecks, (unsigned long long)g2FastLookupDiffs );
+	Com_Printf( "G2FAST %s: collision surfaces %llu, reused %llu (%.1f%%), verify checks %llu, differences %llu\n",
+		why, (unsigned long long)( g2Fast.surfMade + g2Fast.surfReused ), (unsigned long long)g2Fast.surfReused,
+		( g2Fast.surfMade + g2Fast.surfReused ) ? 100.0 * g2Fast.surfReused / ( g2Fast.surfMade + g2Fast.surfReused ) : 0.0,
+		(unsigned long long)g2Fast.surfChecks, (unsigned long long)g2Fast.surfDiffs );
 }

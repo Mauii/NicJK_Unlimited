@@ -443,8 +443,6 @@ Ghoul2 Insert Start
 #endif
 	r_noServerGhoul2					= ri.Cvar_Get( "r_noserverghoul2",					"0",						CVAR_CHEAT, "" );
 	r_Ghoul2AnimSmooth					= ri.Cvar_Get( "r_ghoul2animsmooth",				"0.3",						CVAR_NONE, "" );
-	g2_fastBones						= ri.Cvar_Get( "g2_fastBones",						"0",						CVAR_NONE, "Ghoul2 skeleton: reuse a bone pose whose inputs are bit-identical to the last time (0 = original code)" );
-	g2_fastBonesVerify					= ri.Cvar_Get( "g2_fastBonesVerify",				"0",						CVAR_NONE, "With g2_fastBones: compute reusable poses anyway and compare them bit by bit (counts printed as G2FAST lines)" );
 	r_Ghoul2UnSqashAfterSmooth			= ri.Cvar_Get( "r_ghoul2unsqashaftersmooth",		"1",						CVAR_NONE, "" );
 	broadsword							= ri.Cvar_Get( "broadsword",						"0",						CVAR_NONE, "" );
 	broadsword_kickbones				= ri.Cvar_Get( "broadsword_kickbones",				"1",						CVAR_NONE, "" );
@@ -565,6 +563,10 @@ refexport_t *GetRefAPI ( int apiVersion, refimport_t *rimp ) {
 
 	assert( rimp );
 	ri = *rimp;
+
+	// the dedicated server never calls R_Init / R_Register
+	g2_fastBones						= ri.Cvar_Get( "g2_fastBones",						"0",						CVAR_NONE, "Ghoul2 skeleton: reuse a bone pose whose inputs are bit-identical to the last time (0 = original code)" );
+	g2_fastBonesVerify					= ri.Cvar_Get( "g2_fastBonesVerify",				"0",						CVAR_NONE, "With g2_fastBones: compute reusable poses anyway and compare them bit by bit (counts printed as G2FAST lines)" );
 
 	memset( &re, 0, sizeof( re ) );
 

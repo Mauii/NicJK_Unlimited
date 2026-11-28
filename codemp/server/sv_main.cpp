@@ -1512,11 +1512,12 @@ static void SV_ProfileReport( uint64_t nowNs ) {
 			const uint64_t ru = com_prof.g2BoneReuse[c] - svProf.base.g2BoneReuse[c];
 			const uint64_t same = com_prof.g2BoneSame[c] - svProf.base.g2BoneSame[c];
 			const uint64_t vt = com_prof.g2Verts[c] - svProf.base.g2Verts[c];
-			if ( !con && !ev && !ru && !vt ) {
+			const uint64_t vr = com_prof.g2VertsReused[c] - svProf.base.g2VertsReused[c];
+			if ( !con && !ev && !ru && !vt && !vr ) {
 				continue;
 			}
-			Com_Printf( "SVPROF g2skel %-10s per frame: skeleton builds %.1f  bones posed %.1f (same result as before %.1f)  reused %.1f  verts %.0f\n",
-				ctxNames[c], con / f, ev / f, same / f, ru / f, vt / f );
+			Com_Printf( "SVPROF g2skel %-10s per frame: skeleton builds %.1f  bones posed %.1f (same result as before %.1f)  reused %.1f  verts %.0f (reused %.0f)\n",
+				ctxNames[c], con / f, ev / f, same / f, ru / f, vt / f, vr / f );
 		}
 	}
 	for ( int ph = 0; ph < CPROF_NUM_PHASES; ph++ ) {

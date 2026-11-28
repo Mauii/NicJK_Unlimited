@@ -76,6 +76,7 @@ typedef struct comProfile_s {
 	uint64_t	g2BoneReuse[CPP_NUM_PARTS + 1];		// bones whose stored pose was reused (g2_fastBones)
 	uint64_t	g2BoneSame[CPP_NUM_PARTS + 1];		// posed again with a bit-identical result (profiling only)
 	uint64_t	g2Verts[CPP_NUM_PARTS + 1];			// vertices transformed for Ghoul2 collision
+	uint64_t	g2VertsReused[CPP_NUM_PARTS + 1];	// ... copied from the last identical transform (g2_fastBones)
 } comProfile_t;
 
 extern comProfile_t com_prof;
