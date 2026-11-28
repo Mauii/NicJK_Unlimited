@@ -22,7 +22,7 @@ param(
     [string]$Seed = "",
     [string]$Results = "",
     [string]$TestBase = "E:\jedi academy modding archive\Jedi Academy TaystJK_AI test\GameData",
-    [string]$SteamBase = "B:\SteamLibrary\steamapps\common\Jedi Academy\GameData"
+    [string]$SteamBase = "C:\Program Files (x86)\Steam\steamapps\common\Jedi Academy\GameData"
 )
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "bot_names.ps1")
