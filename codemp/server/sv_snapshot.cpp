@@ -22,6 +22,7 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 */
 
 #include "server.h"
+#include "qcommon/com_profile.h"
 #include "qcommon/cm_public.h"
 
 #ifdef DEDICATED
@@ -959,6 +960,29 @@ void SV_SendMessageToClient( msg_t *msg, client_t *client ) {
 
 /*
 =======================
+SV_BotSnapshotsWanted
+=======================
+*/
+static qboolean sv_botSnapshotsAsked = qfalse;
+
+void SV_BotSnapshotAsked( void ) {
+	sv_botSnapshotsAsked = qtrue;
+}
+
+qboolean SV_BotSnapshotsWanted( void ) {
+	static cvar_t *sv_botSnapshots = NULL;
+	if ( !sv_botSnapshots ) {
+		sv_botSnapshots = Cvar_Get( "sv_botSnapshots", "-1", CVAR_ARCHIVE_ND,
+			"Build snapshots for bots: 1 = always (original), 0 = never, -1 = only once the game module reads one (BotGetSnapshotEntity)" );
+	}
+	if ( sv_botSnapshots->integer >= 0 ) {
+		return sv_botSnapshots->integer ? qtrue : qfalse;
+	}
+	return sv_botSnapshotsAsked;
+}
+
+/*
+=======================
 SV_SendClientSnapshot
 
 Also called by SV_FinalMessage
@@ -1012,8 +1036,22 @@ void SV_SendClientSnapshot( client_t *client ) {
 		client->sentGamedir = qtrue;
 	}
 
+	// a bot's snapshot is only read through BotGetSnapshotEntity (and by a demo of it); the NicJK
+	// bots never ask for it, so with sv_botSnapshots -1 (default) bots get none until the game
+	// module asks for one (SV_BotGetSnapshotEntity), 1 = always build them (the original), 0 = never
+	if ( client->netchan.remoteAddress.type == NA_BOT && !SV_BotSnapshotsWanted()
+#ifdef DEDICATED
+		&& !client->demo.demorecording && !sv_autoDemo->integer
+#endif
+		) {
+		return;
+	}
+
 	// build the snapshot
-	SV_BuildClientSnapshot( client );
+	{
+		ComProfPart profPart( CPP_SNAPBUILD );
+		SV_BuildClientSnapshot( client );
+	}
 
 #ifdef DEDICATED
 	if ( !client->demo.demorecording ) { //dont think this needs to be done with singledemo option
@@ -1040,6 +1078,7 @@ void SV_SendClientSnapshot( client_t *client ) {
 		return;
 	}
 
+	ComProfPart profPart( CPP_SNAPSEND );
 	MSG_Init (&msg, msg_buf, sizeof(msg_buf));
 	msg.allowoverflow = qtrue;
 

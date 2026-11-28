@@ -16,7 +16,7 @@ param(
     [string]$Seed = "",
     [string]$Results = "",
     [string]$TestBase = "E:\jedi academy modding archive\Jedi Academy TaystJK_AI test\GameData",
-    [string]$SteamBase = "B:\SteamLibrary\steamapps\common\Jedi Academy\GameData"
+    [string]$SteamBase = "C:\Program Files (x86)\Steam\steamapps\common\Jedi Academy\GameData"
 )
 $bench = Join-Path $PSScriptRoot "bot_perf_bench.ps1"
 if (-not $Results) { $Results = Join-Path $DevDir "perf_$Label.jsonl" }

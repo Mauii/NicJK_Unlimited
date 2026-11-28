@@ -22,6 +22,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 //Anything above this #include will be ignored by the compiler
 
 #include "server.h"
+#include "qcommon/com_profile.h"
+#include "qcommon/q_jobs.h"
 #include "botlib/botlib.h"
 #include "qcommon/stringed_ingame.h"
 #include "qcommon/RoffSystem.h"
@@ -1478,17 +1480,20 @@ static qboolean SV_G2API_HaveWeGhoul2Models( void *ghoul2) {
 }
 
 static qboolean SV_G2API_GetBoltMatrix( void *ghoul2, const int modelIndex, const int boltIndex, mdxaBone_t *matrix, const vec3_t angles, const vec3_t position, const int frameNum, qhandle_t *modelList, vec3_t scale ) {
+	ComProfPart profPart( CPP_G2BOLT );
 	if ( !ghoul2 ) return qfalse;
 	return re->G2API_GetBoltMatrix( *((CGhoul2Info_v *)ghoul2), modelIndex, boltIndex, matrix, angles, position, frameNum, modelList, scale );
 }
 
 static qboolean SV_G2API_GetBoltMatrix_NoReconstruct( void *ghoul2, const int modelIndex, const int boltIndex, mdxaBone_t *matrix, const vec3_t angles, const vec3_t position, const int frameNum, qhandle_t *modelList, vec3_t scale ) {
+	ComProfPart profPart( CPP_G2BOLT );
 	if ( !ghoul2 ) return qfalse;
 	re->G2API_BoltMatrixReconstruction( qfalse );
 	return re->G2API_GetBoltMatrix( *((CGhoul2Info_v *)ghoul2), modelIndex, boltIndex, matrix, angles, position, frameNum, modelList, scale );
 }
 
 static qboolean SV_G2API_GetBoltMatrix_NoRecNoRot( void *ghoul2, const int modelIndex, const int boltIndex, mdxaBone_t *matrix, const vec3_t angles, const vec3_t position, const int frameNum, qhandle_t *modelList, vec3_t scale ) {
+	ComProfPart profPart( CPP_G2BOLT );
 	if ( !ghoul2 ) return qfalse;
 	re->G2API_BoltMatrixReconstruction( qfalse );
 	re->G2API_BoltMatrixSPMethod( qtrue );
@@ -1509,11 +1514,13 @@ static qboolean SV_G2API_SetSkin( void *ghoul2, int modelIndex, qhandle_t custom
 }
 
 static void SV_G2API_CollisionDetect( CollisionRecord_t *collRecMap, void* ghoul2, const vec3_t angles, const vec3_t position, int frameNumber, int entNum, vec3_t rayStart, vec3_t rayEnd, vec3_t scale, int traceFlags, int useLod, float fRadius ) {
+	ComProfPart profPart( CPP_G2COLL );
 	if ( !ghoul2 ) return;
 	re->G2API_CollisionDetect( collRecMap, *((CGhoul2Info_v *)ghoul2), angles, position, frameNumber, entNum, rayStart, rayEnd, scale, G2VertSpaceServer, traceFlags, useLod, fRadius );
 }
 
 static void SV_G2API_CollisionDetectCache( CollisionRecord_t *collRecMap, void* ghoul2, const vec3_t angles, const vec3_t position, int frameNumber, int entNum, vec3_t rayStart, vec3_t rayEnd, vec3_t scale, int traceFlags, int useLod, float fRadius ) {
+	ComProfPart profPart( CPP_G2COLL );
 	if ( !ghoul2 ) return;
 	re->G2API_CollisionDetectCache( collRecMap, *((CGhoul2Info_v *)ghoul2), angles, position, frameNumber, entNum, rayStart, rayEnd, scale, G2VertSpaceServer, traceFlags, useLod, fRadius );
 }
@@ -1526,16 +1533,19 @@ static void SV_G2API_CleanGhoul2Models( void **ghoul2Ptr ) {
 }
 
 static qboolean SV_G2API_SetBoneAngles( void *ghoul2, int modelIndex, const char *boneName, const vec3_t angles, const int flags, const int up, const int right, const int forward, qhandle_t *modelList, int blendTime , int currentTime ) {
+	ComProfPart profPart( CPP_G2ANIM );
 	if ( !ghoul2 ) return qfalse;
 	return re->G2API_SetBoneAngles( *((CGhoul2Info_v *)ghoul2), modelIndex, boneName, angles, flags, (const Eorientations)up, (const Eorientations)right, (const Eorientations)forward, modelList, blendTime , currentTime );
 }
 
 static qboolean SV_G2API_SetBoneAnim( void *ghoul2, const int modelIndex, const char *boneName, const int startFrame, const int endFrame, const int flags, const float animSpeed, const int currentTime, const float setFrame, const int blendTime ) {
+	ComProfPart profPart( CPP_G2ANIM );
 	if ( !ghoul2 ) return qfalse;
 	return re->G2API_SetBoneAnim( *((CGhoul2Info_v *)ghoul2), modelIndex, boneName, startFrame, endFrame, flags, animSpeed, currentTime, setFrame, blendTime );
 }
 
 static qboolean SV_G2API_GetBoneAnim( void *ghoul2, const char *boneName, const int currentTime, float *currentFrame, int *startFrame, int *endFrame, int *flags, float *animSpeed, int *modelList, const int modelIndex ) {
+	ComProfPart profPart( CPP_G2ANIM );
 	if ( !ghoul2 ) return qfalse;
 	CGhoul2Info_v &g2 = *((CGhoul2Info_v *)ghoul2);
 	return re->G2API_GetBoneAnim( g2, modelIndex, boneName, currentTime, currentFrame, startFrame, endFrame, flags, animSpeed, modelList );
@@ -1672,6 +1682,7 @@ static void SV_G2API_SetRagDoll( void *ghoul2, sharedRagDollParams_t *params ) {
 }
 
 static void SV_G2API_AnimateG2Models( void *ghoul2, int time, sharedRagDollUpdateParams_t *params ) {
+	ComProfPart profPart( CPP_G2ANIM );
 	CRagDollUpdateParams rduParams;
 
 	if ( !params )
@@ -1713,10 +1724,12 @@ static qboolean SV_G2API_RagForceSolve( void *ghoul2, qboolean force ) {
 }
 
 static qboolean SV_G2API_SetBoneIKState( void *ghoul2, int time, const char *boneName, int ikState, sharedSetBoneIKStateParams_t *params ) {
+	ComProfPart profPart( CPP_G2ANIM );
 	return re->G2API_SetBoneIKState( *((CGhoul2Info_v *)ghoul2), time, boneName, ikState, params );
 }
 
 static qboolean SV_G2API_IKMove( void *ghoul2, int time, sharedIKMoveParams_t *params ) {
+	ComProfPart profPart( CPP_G2ANIM );
 	return re->G2API_IKMove( *((CGhoul2Info_v *)ghoul2), time, params );
 }
 
@@ -2846,6 +2859,51 @@ void SV_InitGame( qboolean restart ) {
 	Cvar_Set("sv_legacyGameAPI", gvm ? (gvm->isLegacy ? "1" : "0") : "");
 }
 
+// ---- job system for the game module (gameImport_t::JobsParallelFor) ----
+static int SV_GameJobsThreads( void ) {
+	return Com_JobsThreads();
+}
+
+// counters of the job threads into com_prof, in thread order
+static void SV_JobsMergeProfile( int threads ) {
+	const int ph = com_prof.phase;
+	for ( int t = 1; t < threads && t < JOBS_MAX_THREADS; t++ ) {
+		comProfThread_t *pt = &com_profThread[t];
+		com_prof.svTraces[ph] += pt->svTraces;
+		com_prof.svTraceNs[ph] += pt->svTraceNs;
+		com_prof.svWorldTraceNs[ph] += pt->svWorldTraceNs;
+		com_prof.svPointContents[ph] += pt->svPointContents;
+		com_prof.cm.leafVisits += pt->cm.leafVisits;
+		com_prof.cm.leafBrushesWalked += pt->cm.leafBrushesWalked;
+		com_prof.cm.brushesTested += pt->cm.brushesTested;
+		com_prof.cm.accelNodes += pt->cm.accelNodes;
+		const int en = pt->enabled;
+		memset( pt, 0, sizeof( *pt ) );
+		pt->enabled = en;
+	}
+}
+
+static void SV_GameJobsParallelFor( int count, void ( *fn )( void *ctx, int index, int thread ), void *ctx ) {
+	const int threads = Com_JobsThreads();
+	if ( threads > 1 && count > 1 ) {
+		CM_ThreadScratchEnsure( threads );
+		for ( int t = 1; t < threads && t < JOBS_MAX_THREADS; t++ ) {
+			com_profThread[t].enabled = com_prof.enabled;
+		}
+	}
+	{
+		ComProfPart profPart( CPP_JOBS );
+		Com_JobsParallelFor( count, fn, ctx );
+	}
+	if ( threads > 1 ) {
+		SV_JobsMergeProfile( threads );
+		const int g2 = SV_JobG2TracesTake();
+		if ( g2 ) {
+			Com_Printf( S_COLOR_YELLOW "WARNING: %d Ghoul2 traces asked for from job threads were left out\n", g2 );
+		}
+	}
+}
+
 void SV_BindGame( void ) {
 	static gameImport_t gi;
 	gameExport_t		*ret;
@@ -3165,6 +3223,10 @@ void SV_BindGame( void ) {
 		gi.G2API_CleanEntAttachments			= SV_G2API_CleanEntAttachments;
 		gi.G2API_OverrideServer					= SV_G2API_OverrideServer;
 		gi.G2API_GetSurfaceName					= SV_G2API_GetSurfaceName;
+		gi.JobsThreads							= SV_GameJobsThreads;
+		gi.JobsParallelFor						= SV_GameJobsParallelFor;
+		gi.WorldGeneration						= SV_WorldGeneration;
+		Cvar_Get( "sv_gameJobsApi", "1", CVAR_ROM, "1: this engine gives the game module the job system (JobsParallelFor, WorldGeneration)" );
 
 		GetGameAPI = (GetGameAPI_t)gvm->GetModuleAPI;
 		ret = GetGameAPI( GAME_API_VERSION, &gi );
