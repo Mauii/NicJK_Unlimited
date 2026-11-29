@@ -8215,6 +8215,51 @@ static qboolean BG_AreRunWalkAnimsFixed(void) {
 PM_Footsteps
 ===============
 */
+/*
+-------------------------
+NicJK: movement by name
+
+An NPC whose own animation set has names of its own (SWTOR's) plays what its behavior picks from how it moves
+(bg_behavior.c: its folder's behavior.beh, else the built-in one). Players keep the game's own (their animation
+numbers are gameplay). An action that holds its animation (an attack, pain, a transition, a fidget) plays out first.
+-------------------------
+*/
+extern int bgNumAllAnims;
+
+static qboolean PM_NamedLocomotion( void )
+{
+	int idx, anim, once;
+
+	if ( !pm_entSelf || pm->ps->clientNum < MAX_CLIENTS )
+	{
+		return qfalse;
+	}
+	idx = pm_entSelf->localAnimIndex;
+	if ( idx <= 1 || idx >= bgNumAllAnims || !bgAllAnims[idx].numNamed )
+	{
+		return qfalse;
+	}
+	if ( pm->ps->legsTimer > 0 )
+	{//an action plays out
+		return qtrue;
+	}
+	anim = BG_BehaviorPick( idx, pm->ps->clientNum, pm->cmd.serverTime, pm->ps, pm->xyspeed,
+							(qboolean)( ( pm->ps->eFlags2 & EF2_ALERTED ) != 0 ), pm->waterlevel, &once );
+	if ( anim < 0 )
+	{//(its behavior has nothing for this: the game's own choice)
+		return qfalse;
+	}
+	if ( once )
+	{
+		PM_SetAnim( SETANIM_BOTH, anim, SETANIM_FLAG_OVERRIDE | SETANIM_FLAG_HOLD );
+	}
+	else if ( pm->ps->legsAnim != anim )
+	{
+		PM_SetAnim( SETANIM_BOTH, anim, SETANIM_FLAG_NORMAL );
+	}
+	return qtrue;
+}
+
 static void PM_Footsteps( void ) {
 	float		bobmove;
 	int			old;
@@ -8253,6 +8298,11 @@ static void PM_Footsteps( void ) {
 	//
 	pm->xyspeed = sqrt( pm->ps->velocity[0] * pm->ps->velocity[0]
 		+  pm->ps->velocity[1] * pm->ps->velocity[1] );
+
+	if ( PM_NamedLocomotion() )
+	{//NicJK: its own named movement animations
+		return;
+	}
 
 	if (pm->ps->saberMove == LS_SPINATTACK)
 	{

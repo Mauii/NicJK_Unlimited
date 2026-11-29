@@ -3574,7 +3574,7 @@ static void CG_SetLerpFrameAnimation( centity_t *cent, clientInfo_t *ci, lerpFra
 
 	lf->animationNumber = newAnimation;
 
-	if ( newAnimation < 0 || newAnimation >= MAX_TOTALANIMATIONS ) {
+	if ( newAnimation < 0 || ( newAnimation >= MAX_TOTALANIMATIONS && !BG_ValidAnim( cent->localAnimIndex, newAnimation ) ) ) {
 		trap->Error( ERR_DROP, "Bad animation number: %i", newAnimation );
 	}
 
@@ -3663,6 +3663,11 @@ static void CG_SetLerpFrameAnimation( centity_t *cent, clientInfo_t *ci, lerpFra
 			{
 				blendTime = 200;
 			}
+		}
+
+		if ( ( flags & BONE_ANIM_BLEND ) && ( newAnimation >= ANIM_NAMED_FIRST || oldAnim >= ANIM_NAMED_FIRST ) )
+		{//NicJK animation system: named animations crossfade (as long as its behavior says)
+			blendTime = BG_BehaviorBlend( cent->localAnimIndex );
 		}
 
 		animSpeed *= animSpeedMult;
@@ -3983,8 +3988,43 @@ Sets cg.snap, cg.oldFrame, and cg.backlerp
 cg.time should be between oldFrameTime and frameTime after exit
 ===============
 */
+// NicJK animation system: a named walk / run plays at the speed the model really moves - its natural speed (the
+// 5th value on its animation.cfg line) against the entity's speed now; in steps of a tenth (no restart for every
+// wobble), between half and twice as fast
+static float CG_NamedAnimPace( centity_t *cent, int anim )
+{
+	float	natural, v, pace;
+
+	if ( anim < ANIM_NAMED_FIRST )
+	{
+		return 1.0f;
+	}
+	natural = BG_NamedAnimSpeed( cent->localAnimIndex, anim );
+	if ( natural <= 0 )
+	{
+		return 1.0f;
+	}
+	v = sqrt( cent->currentState.pos.trDelta[0] * cent->currentState.pos.trDelta[0]
+			  + cent->currentState.pos.trDelta[1] * cent->currentState.pos.trDelta[1] );
+	if ( v < 5 )
+	{
+		return 1.0f;
+	}
+	pace = v / natural;
+	if ( pace < 0.5f )
+	{
+		pace = 0.5f;
+	}
+	else if ( pace > 2.0f )
+	{
+		pace = 2.0f;
+	}
+	return floor( pace * 10.0f + 0.5f ) / 10.0f;
+}
+
 static void CG_RunLerpFrame( centity_t *cent, clientInfo_t *ci, lerpFrame_t *lf, qboolean flipState, int newAnimation, float speedScale, qboolean torsoOnly)
 {
+	speedScale *= CG_NamedAnimPace( cent, newAnimation );	// NicJK
 	// debugging tool to get no animations
 	if ( cg_animSpeed.integer == 0 ) {
 		lf->oldFrame = lf->frame = lf->backlerp = 0;

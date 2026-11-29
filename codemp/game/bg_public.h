@@ -393,9 +393,22 @@ typedef struct animevent_s
 	char			*stringData;		//we allow storage of one string, temporarily (in case we have to look up an index later, then make sure to set stringData to NULL so we only do the look-up once)
 } animevent_t;
 
+// NicJK: a model's own animations by name (SWTOR's names: mv_run_forward, cb_attack_1 ...), from its animation.cfg,
+// numbered from ANIM_NAMED_FIRST in the order the file lists them. Not for the humanoid set (its numbers are gameplay).
+#define MAX_NAMED_ANIMS			512
+#define ANIM_NAMED_FIRST		MAX_TOTALANIMATIONS
+#define MAX_NAMED_ANIM_LEN		48
+
+typedef struct namedAnim_s {
+	char			name[MAX_NAMED_ANIM_LEN];
+	float			speed;		// how fast it moves the model (units a second; 0: not given) - walks, runs
+} namedAnim_t;
+
 typedef struct bgLoadedAnim_s {
 	char			filename[MAX_QPATH];
 	animation_t		*anims;
+	namedAnim_t		*named;		// NicJK: its named animations (numNamed of them), anims[ANIM_NAMED_FIRST + k]
+	int				numNamed;
 //	animsounds_t	torsoAnimSnds[MAX_ANIM_SOUNDS];
 //	animsounds_t	legsAnimSnds[MAX_ANIM_SOUNDS];
 //	qboolean		soundsCached;
@@ -410,6 +423,20 @@ typedef struct bgLoadedEvents_s {
 
 
 extern bgLoadedAnim_t bgAllAnims[MAX_ANIM_FILES];
+
+// NicJK: named animations (bg_panimate.c)
+int BG_NamedAnim( int animIndex, const char *name );			// its number, or -1
+int BG_NamedAnimOwn( int animIndex, const char *name );		// (its own only: not the game's matching one)
+const char *BG_AnimNameOf( int animIndex, int anim );		// a named one's name, a BOTH_* one's name, or ""
+float BG_NamedAnimSpeed( int animIndex, int anim );			// 0: not given / not named
+qboolean BG_ValidAnim( int animIndex, int anim );			// a number this set has an entry for
+
+// NicJK: behaviors - what a body plays, from how it moves (bg_behavior.c)
+void BG_BehaviorLoad( int animIndex, const char *animCfg );
+int BG_BehaviorPick( int animIndex, int entNum, int time, const playerState_t *ps, float speed, qboolean alert,
+					 int waterLevel, int *once );
+int BG_BehaviorBlend( int animIndex );
+int BG_BehaviorWeapon( const playerState_t *ps );
 
 //In SP this is shared in with the anim stuff, and humanoid anim sets can be loaded
 //multiple times just for the sake of sounds being different. We probably wouldn't

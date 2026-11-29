@@ -1318,6 +1318,7 @@ extern void NPC_BSEmplaced( void );
 extern qboolean NPC_CheckSurrender( void );
 extern void Boba_FlyStop( gentity_t *self );
 extern void NPC_BSWampa_Default( void );
+extern void NPC_BSCreature_Default( void );
 extern qboolean Jedi_CultistDestroyer( gentity_t *self );
 void NPC_RunBehavior( int team, int bState )
 {
@@ -1351,6 +1352,10 @@ void NPC_RunBehavior( int team, int bState )
 	else if ( NPCS.NPC->client->NPC_class == CLASS_RANCOR )
 	{//rancor
 		NPC_BehaviorSet_Rancor( bState );
+	}
+	else if ( NPCS.NPC->client->NPC_class == CLASS_CREATURE )
+	{//a creature whose attacks its .npc file describes (NPC_AI_Creature.c)
+		NPC_BSCreature_Default();
 	}
 	else if ( NPCS.NPC->client->NPC_class == CLASS_REMOTE )
 	{
