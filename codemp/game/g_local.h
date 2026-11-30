@@ -2016,6 +2016,8 @@ qboolean Jedi_DodgeEvasion( gentity_t *self, gentity_t *shooter, trace_t *tr, in
 
 //syscalls japro
 extern void JP_Trace( trace_t *results, const vec3_t start, const vec3_t mins, const vec3_t maxs, const vec3_t end, int passEntityNum, int contentmask, int capsule, int traceFlags, int useLod );
+extern qboolean JP_TraceHackIdle( int entityNum );
+extern int g_nonPlayerClients;
 
 //tribes japro
 void DetectTribesClass(gentity_t *ent, char *model);
@@ -2085,6 +2087,7 @@ int BotAIShutdownClient( int client, qboolean restart );
 int BotAIStartFrame( int time );
 
 #include "g_team.h" // teamplay specific stuff
+#include "g_prof.h"
 
 
 extern	level_locals_t	level;

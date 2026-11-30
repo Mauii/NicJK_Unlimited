@@ -4,7 +4,7 @@
 # extras alone are used.
 #   . tools\bot_names.ps1 ;  $names = Get-BotNames
 function Get-BotNames {
-    param([string]$Cfg = "B:\SteamLibrary\steamapps\common\Jedi Academy\GameData\base\bots_mixed.cfg")
+    param([string]$Cfg = "C:\Program Files (x86)\Steam\steamapps\common\Jedi Academy\GameData\base\bots_mixed.cfg")
     $extra = @("Cultist", "Jedi Temple Guard", "Grand Master Luke Skywalker", "Reborn", "Jedi Zora",
         "Kyle", "Vaylin", "Arcann", "Valkorion")
     $names = @()

@@ -24,7 +24,21 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 // world.c -- world query functions
 
 #include "server.h"
+#include <atomic>
 #include "qcommon/com_profile.h"
+#include "qcommon/q_jobs.h"
+
+// changes whenever an entity is linked into or unlinked from the world (see SV_WorldGeneration)
+static int sv_worldGeneration = 0;
+int SV_WorldGeneration( void ) {
+	return sv_worldGeneration;
+}
+
+// Ghoul2 hit tests asked for from a job thread: not thread-safe, so they are left out and counted
+static std::atomic<int> sv_jobG2Traces( 0 );
+int SV_JobG2TracesTake( void ) {
+	return sv_jobG2Traces.exchange( 0 );
+}
 #include "ghoul2/ghoul2_shared.h"
 #include "qcommon/cm_public.h"
 
@@ -174,6 +188,11 @@ void SV_UnlinkEntity( sharedEntity_t *gEnt ) {
 	svEntity_t		*scan;
 	worldSector_t	*ws;
 
+	if ( Com_JobsActive() ) {
+		Com_Error( ERR_FATAL, "SV_UnlinkEntity during a parallel loop" );
+	}
+	sv_worldGeneration++;
+
 	ent = SV_SvEntityForGentity( gEnt );
 
 	gEnt->r.linked = qfalse;
@@ -211,6 +230,11 @@ void SV_LinkEntity( sharedEntity_t *gEnt ) {
 	worldSector_t	*node;
 	int			leafs[MAX_TOTAL_ENT_LEAFS];
 	int			cluster;
+
+	if ( Com_JobsActive() ) {
+		Com_Error( ERR_FATAL, "SV_LinkEntity during a parallel loop" );
+	}
+	sv_worldGeneration++;
 	int			num_leafs;
 	int			i, j, k;
 	int			area;
@@ -537,7 +561,9 @@ static float VectorDistance(vec3_t p1, vec3_t p2)
 #endif
 
 static void SV_ClipMoveToEntities( moveclip_t *clip ) {
-	static int	touchlist[MAX_GENTITIES];
+	static int	touchlists[JOBS_MAX_THREADS][MAX_GENTITIES];
+	const int	jobThread = Com_JobsThreadIndex();
+	int			*touchlist = touchlists[jobThread];
 	int			i, num;
 	sharedEntity_t *touch;
 	int			passOwnerNum;
@@ -708,7 +734,11 @@ Ghoul2 Insert Start
 #else
 		//rww - since this is multiplayer and we don't have the luxury of violating networking rules in horrible ways,
 		//this must be done somewhat differently.
-		if ((clip->traceFlags & G2TRFLAG_DOGHOULTRACE) && trace.entityNum == touch->s.number && touch->ghoul2 && ((clip->traceFlags & G2TRFLAG_HITCORPSES) || !(touch->s.eFlags & EF_DEAD)))
+		if ((clip->traceFlags & G2TRFLAG_DOGHOULTRACE) && trace.entityNum == touch->s.number && touch->ghoul2 && ((clip->traceFlags & G2TRFLAG_HITCORPSES) || !(touch->s.eFlags & EF_DEAD)) && jobThread)
+		{ // Ghoul2 collision is not thread-safe: never asked for by the parallel code; counted if it is
+			sv_jobG2Traces.fetch_add( 1 );
+		}
+		else if ((clip->traceFlags & G2TRFLAG_DOGHOULTRACE) && trace.entityNum == touch->s.number && touch->ghoul2 && ((clip->traceFlags & G2TRFLAG_HITCORPSES) || !(touch->s.eFlags & EF_DEAD)))
 		{ //standard behavior will be to ignore g2 col on dead ents, but if traceFlags is set to allow, then we'll try g2 col on EF_DEAD people too.
 			static G2Trace_t G2Trace;
 			vec3_t angles;
@@ -756,6 +786,7 @@ Ghoul2 Insert Start
 			}
 #endif
 
+			ComProfPart profPart( CPP_G2COLL );
 			if (com_optvehtrace &&
 				com_optvehtrace->integer &&
 				touch->s.eType == ET_NPC &&
@@ -836,6 +867,45 @@ Ghoul2 Insert End
 
 	Com_Memset ( &clip, 0, sizeof ( moveclip_t ) );
 
+	const int jobThread = Com_JobsThreadIndex();
+	if ( jobThread ) {
+		// a job thread: its own counters, merged after the parallel loop (SV_JobsMergeProfile)
+		comProfThread_t *pt = &com_profThread[jobThread];
+		const uint64_t t0 = pt->enabled ? Com_ProfNowNs() : 0;
+		pt->svTraces++;
+		CM_BoxTrace( &clip.trace, start, end, mins, maxs, 0, contentmask, capsule );
+		if ( t0 ) {
+			pt->svWorldTraceNs += Com_ProfNowNs() - t0;
+		}
+		clip.trace.entityNum = clip.trace.fraction != 1.0 ? ENTITYNUM_WORLD : ENTITYNUM_NONE;
+		if ( clip.trace.fraction != 0 ) {
+			clip.contentmask = contentmask;
+			VectorCopy( start, clip.start );
+			clip.traceFlags = traceFlags;
+			clip.useLod = useLod;
+			VectorCopy( end, clip.end );
+			clip.mins = mins;
+			clip.maxs = maxs;
+			clip.passEntityNum = passEntityNum;
+			clip.capsule = capsule;
+			for ( i=0 ; i<3 ; i++ ) {
+				if ( end[i] > start[i] ) {
+					clip.boxmins[i] = clip.start[i] + clip.mins[i] - 1;
+					clip.boxmaxs[i] = clip.end[i] + clip.maxs[i] + 1;
+				} else {
+					clip.boxmins[i] = clip.end[i] + clip.mins[i] - 1;
+					clip.boxmaxs[i] = clip.start[i] + clip.maxs[i] + 1;
+				}
+			}
+			SV_ClipMoveToEntities ( &clip );
+		}
+		*results = clip.trace;
+		if ( t0 ) {
+			pt->svTraceNs += Com_ProfNowNs() - t0;
+		}
+		return;
+	}
+
 	const int profPhase = com_prof.phase;
 	const uint64_t profStart = com_prof.enabled ? Com_ProfNowNs() : 0;
 	com_prof.svTraces[profPhase]++;
@@ -912,6 +982,88 @@ Ghoul2 Insert End
 
 /*
 =============
+SV_TraceBench_f
+
+"sv_traceBench [count] [length]": the same set of line-of-sight traces (MASK_SOLID, between random
+points around the connected clients, so they run where the players are) made once on the main
+thread and once spread over the job threads; prints microseconds per trace for both. A test of how
+well collision traces scale over threads on this map and machine; results are compared, too.
+=============
+*/
+struct svTraceBench_t {
+	int			count;
+	vec3_t		*start, *end;
+	trace_t		*res;
+};
+static void SV_TraceBenchJob( void *ctx, int index, int thread ) {
+	svTraceBench_t *b = (svTraceBench_t *)ctx;
+	const int per = 64;
+	for ( int i = index * per; i < ( index + 1 ) * per && i < b->count; i++ ) {
+		SV_Trace( &b->res[i], b->start[i], NULL, NULL, b->end[i], ENTITYNUM_NONE, CONTENTS_SOLID, qfalse, 0, 0 );
+	}
+}
+void SV_TraceBench_f( void ) {
+	const int count = Cmd_Argc() > 1 ? atoi( Cmd_Argv( 1 ) ) : 20000;
+	const float len = Cmd_Argc() > 2 ? atof( Cmd_Argv( 2 ) ) : 1000.0f;
+	int anchors[MAX_CLIENTS], numAnchors = 0;
+	if ( count <= 0 || !sv.state ) {
+		return;
+	}
+	for ( int i = 0; i < sv_maxclients->integer && numAnchors < MAX_CLIENTS; i++ ) {
+		if ( svs.clients[i].state == CS_ACTIVE ) {
+			anchors[numAnchors++] = i;
+		}
+	}
+	if ( !numAnchors ) {
+		Com_Printf( "sv_traceBench: no clients in the game\n" );
+		return;
+	}
+	svTraceBench_t b;
+	b.count = count;
+	b.start = (vec3_t *)Z_Malloc( count * sizeof( vec3_t ), TAG_GENERAL, qfalse );
+	b.end = (vec3_t *)Z_Malloc( count * sizeof( vec3_t ), TAG_GENERAL, qfalse );
+	b.res = (trace_t *)Z_Malloc( count * sizeof( trace_t ), TAG_GENERAL, qfalse );
+	trace_t *ref = (trace_t *)Z_Malloc( count * sizeof( trace_t ), TAG_GENERAL, qfalse );
+	unsigned seed = 12345;
+	for ( int i = 0; i < count; i++ ) {
+		const sharedEntity_t *a = SV_GentityNum( anchors[i % numAnchors] );
+		for ( int k = 0; k < 3; k++ ) {
+			seed = seed * 1103515245u + 12345u;
+			const float r1 = ( ( seed >> 8 ) & 0xffff ) / 65535.0f - 0.5f;
+			seed = seed * 1103515245u + 12345u;
+			const float r2 = ( ( seed >> 8 ) & 0xffff ) / 65535.0f - 0.5f;
+			b.start[i][k] = a->r.currentOrigin[k] + ( k == 2 ? 40.0f : r1 * 64.0f );
+			b.end[i][k] = b.start[i][k] + r2 * 2.0f * len * ( k == 2 ? 0.25f : 1.0f );
+		}
+	}
+	const uint64_t t0 = Com_ProfNowNs();
+	for ( int i = 0; i < count; i++ ) {
+		SV_Trace( &ref[i], b.start[i], NULL, NULL, b.end[i], ENTITYNUM_NONE, CONTENTS_SOLID, qfalse, 0, 0 );
+	}
+	const uint64_t t1 = Com_ProfNowNs();
+	const int threads = Com_JobsThreads();
+	if ( threads > 1 ) {
+		CM_ThreadScratchEnsure( threads );
+	}
+	const uint64_t t2 = Com_ProfNowNs();
+	Com_JobsParallelFor( ( count + 63 ) / 64, SV_TraceBenchJob, &b );
+	const uint64_t t3 = Com_ProfNowNs();
+	int diff = 0;
+	for ( int i = 0; i < count; i++ ) {
+		if ( ref[i].fraction != b.res[i].fraction || ref[i].entityNum != b.res[i].entityNum || memcmp( ref[i].endpos, b.res[i].endpos, sizeof( vec3_t ) ) ) {
+			diff++;
+		}
+	}
+	Com_Printf( "sv_traceBench: %d traces of up to %.0f units: main thread %.2f us/trace, %d threads %.2f us/trace wall (x%.2f), %d results different\n",
+		count, len, ( t1 - t0 ) / 1e3 / count, threads, ( t3 - t2 ) / 1e3 / count, ( t3 - t2 ) ? (double)( t1 - t0 ) / ( t3 - t2 ) : 0.0, diff );
+	Z_Free( ref );
+	Z_Free( b.res );
+	Z_Free( b.end );
+	Z_Free( b.start );
+}
+
+/*
+=============
 SV_PointContents
 =============
 */
@@ -922,9 +1074,14 @@ int SV_PointContents( const vec3_t p, int passEntityNum ) {
 	int			contents, c2;
 	clipHandle_t	clipHandle;
 
+	const int jobThread = Com_JobsThreadIndex();
 	const int profPhase = com_prof.phase;
-	const uint64_t profStart = com_prof.enabled ? Com_ProfNowNs() : 0;
-	com_prof.svPointContents[profPhase]++;
+	const uint64_t profStart = ( com_prof.enabled && !jobThread ) ? Com_ProfNowNs() : 0;
+	if ( jobThread ) {
+		com_profThread[jobThread].svPointContents++;
+	} else {
+		com_prof.svPointContents[profPhase]++;
+	}
 
 	// get base contents from world
 	contents = CM_PointContents( p, 0 );

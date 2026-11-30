@@ -1,5 +1,5 @@
 """Own collision BSP writer: collision triangles -> RBSP version 1 (Jedi Academy), no map compiler involved.
-  py write_collision_bsp.py <export_dir> <mapname> [--out <file.bsp>]
+  py write_collision_bsp.py <export_dir> <mapname> [--out <file.bsp>] [--shared]
 Reads  <export_dir>/collision/collision_tris.npy   world-space triangles in engine units, front faces outward
        naboo/q3base/base/maps/<mapname>.map         only for its point entities (worldspawn keys, spawns)
 Writes naboo/q3base/base/maps/<mapname>_own.bsp     (or --out)
@@ -38,6 +38,14 @@ MERGE = bool(_w.get("merge", True)); BEVELS = bool(_w.get("bevels", True))
 PLANE_TOL = float(_w.get("plane_tolerance", 0.05)); LINE_TOL = float(_w.get("line_tolerance", 0.05))
 AXIAL_EXTRUDE = bool(_w.get("axial_extrude", True))
 MERGE_MAX_VERTS = int(_w.get("merge_max_corners", 12)); MERGE_MAX_EXTENT = float(_w.get("merge_max_extent", 1024.0))
+# shared collision (engine: qcommon/cm_shared.cpp): the collision triangles go to maps/<mapname>.tcol as one shape placed
+# once, and the .bsp keeps only the volumes made here (water, bot walls, closing walls, canal beds, kill floor, sky)
+SHARED = bool(_w.get("shared_collision", False)) or "--shared" in sys.argv
+# --also (for the engine's cm_sharedcompare): the .tcol written and the triangle brushes kept, under their own shader
+# textures/naboo_sys/collision, which cm_sharedcompare leaves out when it traces the shared collision
+ALSO = "--also" in sys.argv
+if SHARED and not ALSO:
+    MERGE = False                                             # the engine builds a brush per triangle on the spot
 t0 = time.time()
 
 SURF_NODRAW_COL = 0x00200000; CONT_SOLID = 0x00008001      # as written by q3map2 for the same shaders
@@ -80,6 +88,29 @@ a, b, c = POS[vid[:, 0]], POS[vid[:, 1]], POS[vid[:, 2]]        # corners of the
 NT = len(vid)
 tri_d = (n * POS[vid[:, 0]]).sum(1)
 print("triangles in %d, used %d (dropped %d thinner than %.2f units), welded corners %d   %.1fs" % (N_IN, NT, N_IN - NT, MIN_ALT, NV, time.time() - t0))
+
+TRI_MIN = POS[np.unique(vid)].min(0); TRI_MAX = POS[np.unique(vid)].max(0)   # (the hull and kill floor still cover them)
+if not ( SHARED or ALSO ):
+    _old = os.path.join(os.path.dirname(out_path), mapname + ".tcol")
+    if os.path.exists(_old):
+        os.remove(_old); print("shared collision off: %s removed" % _old)
+if SHARED or ALSO:
+    # .tcol, little endian (format: the doc "NicJK collision formats"): header, materials, shapes, vertices,
+    # triangles, placements. One material (the .bsp's own collision shader), one shape, one placement at the origin
+    used = np.unique(vid); remap = np.full(NV, -1, np.int64); remap[used] = np.arange(len(used))
+    sv = POS[used].astype(np.float32); st = remap[vid].astype(np.uint32)
+    floor = (n[:, 2] > 0.5).astype(np.uint16)                  # facing up within 60 degrees (the engine decides again)
+    tcol = os.path.join(os.path.dirname(out_path), mapname + ".tcol")
+    with open(tcol, "wb") as f_:
+        f_.write(b"TCOL" + struct.pack("<6I2f", 1, 1, 1, len(sv), len(st), 1, THICKNESS, THICKNESS))
+        f_.write(b"textures/naboo_sys/col".ljust(64, b"\0") + struct.pack("<2I", CONT_SOLID, SURF_NODRAW_COL))
+        f_.write(struct.pack("<4I6f", 0, len(sv), 0, len(st), *TRI_MIN.tolist(), *TRI_MAX.tolist()))
+        f_.write(sv.tobytes())
+        tri_rec = np.zeros(len(st), dtype=[("v", "<u4", 3), ("mat", "<u2"), ("flags", "<u2")])
+        tri_rec["v"] = st; tri_rec["flags"] = floor
+        f_.write(tri_rec.tobytes())
+        f_.write(struct.pack("<I12f6f", 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, *TRI_MIN.tolist(), *TRI_MAX.tolist()))
+    print("shared collision: %s, %d triangles, %d corners, %.1f MB" % (tcol, len(st), len(sv), os.path.getsize(tcol) / 1e6))
 
 # ---- merge coplanar neighbours into convex polygons (what the map compiler does too)
 loops = None
@@ -198,7 +229,9 @@ if MERGE:
 
 # ---- polygon groups by corner count
 groups = {}                                                   # k -> (corner ids (M,k), normals (M,3))
-if loops is None:
+if SHARED and not ALSO:
+    pass                                                      # (no brushes for the triangles: they are in the .tcol)
+elif loops is None:
     groups[3] = (vid, n)
 else:
     keep = ~active
@@ -285,8 +318,13 @@ for k in sorted(groups):
         mn_, mx_, pl_, va_ = build_group(ids[s0:s0 + 20000], nrm[s0:s0 + 20000])
         g_min.append(mn_); g_max.append(mx_); g_planes.append(pl_[va_].astype(np.float32)); g_counts.append(va_.sum(1))
         n_bevel += int(va_[:, 2 + k:].sum())
-bmin = np.concatenate(g_min); bmax = np.concatenate(g_max)
-nonax = np.concatenate(g_planes); nonax_count = np.concatenate(g_counts).astype(np.int64)
+if g_min:
+    bmin = np.concatenate(g_min); bmax = np.concatenate(g_max)
+    nonax = np.concatenate(g_planes); nonax_count = np.concatenate(g_counts).astype(np.int64)
+else:                                                         # (shared collision: no triangle brushes)
+    bmin = np.zeros((0, 3)); bmax = np.zeros((0, 3))
+    nonax = np.zeros((0, 4), np.float32); nonax_count = np.zeros(0, np.int64)
+NTRIB = len(bmin)                                             # the triangles' brushes come first
 # water volumes (tools/build_collision_terrain.py): axis-aligned boxes with water contents, after the solid brushes
 NWATER = 0
 WB = np.zeros((0, 2, 3))
@@ -501,7 +539,8 @@ NPOLY = len(bmin)
 print("polygons by corner count %s; bevel planes %d (%.2f per brush)   %.1fs" % (poly_hist, n_bevel, n_bevel / NPOLY, time.time() - t0))
 
 # hull: six slabs around everything
-allmin = bmin.min(0); allmax = bmax.max(0)
+allmin = np.minimum(bmin.min(0), TRI_MIN) if len(bmin) else TRI_MIN.copy()
+allmax = np.maximum(bmax.max(0), TRI_MAX) if len(bmax) else TRI_MAX.copy()
 lo = np.floor((allmin - 64.0) / 64) * 64; hi = np.ceil((allmax + np.array([64.0, 64.0, 2048.0])) / 64) * 64
 T = 16.0
 hull = [((lo[0] - T, lo[1], lo[2]), (lo[0], hi[1], hi[2])), ((hi[0], lo[1], lo[2]), (hi[0] + T, hi[1], hi[2])),
@@ -553,6 +592,10 @@ if NWATER:
     brush_lump["shader"][_E - NMCLIP - NWATER:_E - NMCLIP] = SH_WATER
 if NMCLIP:
     brush_lump["shader"][_E - NMCLIP:_E] = SH_MCLIP
+if ALSO and NTRIB:
+    # (--also: the triangles' brushes under their own shader, for cm_sharedcompare)
+    brush_lump["shader"][:NTRIB] = 5
+    side_lump["shader"][first[0]:first[NTRIB]] = 5
 print("brushes %d, sides %d (%.2f per brush), planes %d (%d axial shared)   %.1fs" % (NB, len(side_lump), len(side_lump) / NB, NP, n_ax, time.time() - t0))
 
 # ---- kd-tree over brush bounds
@@ -651,7 +694,9 @@ dv["lm"] = 0
 index_lump = np.tile(np.array([0, 1, 2, 0, 2, 3], "<i4"), 6)
 
 # ---- shaders, model, entities
-shader_lump = np.zeros(5, dtype=[("name", "S64"), ("surf", "<i4"), ("cont", "<i4")])
+shader_lump = np.zeros(6 if ALSO else 5, dtype=[("name", "S64"), ("surf", "<i4"), ("cont", "<i4")])
+if ALSO:
+    shader_lump[5] = (b"textures/naboo_sys/collision", SURF_NODRAW_COL, CONT_SOLID)
 shader_lump[3] = (b"textures/naboo_sys/botclip", SURF_NODRAW_COL, CONT_MONSTERCLIP)
 shader_lump[4] = (b"textures/naboo_sys/trigger", SURF_NODRAW_COL, CONT_TRIGGER)
 shader_lump[0] = (b"textures/naboo_sys/col", SURF_NODRAW_COL, CONT_SOLID)

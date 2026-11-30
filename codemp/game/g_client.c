@@ -2421,7 +2421,7 @@ void G_ApplyPlayerModelScale( gentity_t *ent, const char *modelWithSkin, qboolea
 	if ( slash ) {
 		*slash = 0;
 	}
-	scale = JK2SABER() ? 1.0f : GetModelScale( model ); // JK2 1.02 has no model scale (and no scaled box)
+	scale = GetModelScale( model ); // also with the JK2 1.02 saber system (the user's modelscale.cfg is not part of the 1.02 rules)
 	ent->client->ps.iModelScale = (int)( scale * 100.0f );
 	VectorScale( playerMins, scale, mins );
 	VectorScale( playerMaxs, scale, maxs );

@@ -23,7 +23,7 @@ param(
 )
 $bench = Join-Path $PSScriptRoot "bot_perf_bench.ps1"
 if (-not $BasePath) {
-    $BasePath = if ($Map -like "mp/*") { "E:\jedi academy modding archive\Jedi Academy TaystJK_AI test\GameData" } else { "B:\SteamLibrary\steamapps\common\Jedi Academy\GameData" }
+    $BasePath = if ($Map -like "mp/*") { "E:\jedi academy modding archive\Jedi Academy TaystJK_AI test\GameData" } else { "C:\Program Files (x86)\Steam\steamapps\common\Jedi Academy\GameData" }
 }
 $results = Join-Path $DevDir "ab_$Label.jsonl"
 $common = "+set bot_abTest $Group +set bot_abBase 46131711 +set bot_features 46131711"

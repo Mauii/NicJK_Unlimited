@@ -315,3 +315,29 @@ Run 14 (20 min, 30 bots; the client stalled from lack of memory, server-side dat
 | off route | 0.56% | 0.05% |
 
 The stuck spots, for a later look: (-4261, 5186), (-6038, 4131), (-5267, 4131), (4430, -6674), (6909, 1594).
+
+## Shared collision (.tcol) and the merged engine (2026-11-28)
+
+The engine reads shared collision (maps/<name>.theight / .tcol, PR #1). write_collision_bsp.py can write Naboo's
+collision that way (`bsp_writer.shared_collision`, `--shared`; `--also` for the engine's `cm_sharedcompare`):
+the .bsp drops from 902 MB to 0.76 MB plus a 77 MB .tcol. It stays **off** for Naboo:
+
+| | full .bsp collision | shared collision |
+|---|---|---|
+| trace cost, 30 bots | 2.4 - 6 us | 146 - 322 us |
+| client, 30 bots | 80 - 140 fps | 1 - 2 fps (440 - 550 ms of tracing per frame) |
+| cm_sharedcompare (9,465 places on a floor) | - | 9,430 the same, 28 stuck, 4 no floor, 3 walked through |
+
+The shared path builds a brush per candidate triangle on every trace; the .bsp's brushes are built once and
+picked by the leaf acceleration. On Naboo's fine terrain a bot's sight line touches thousands of triangles.
+The differences in cm_sharedcompare come from the extrusion: the .bsp pushes steep faces back along an axis
+(a 4-unit lip past the drawn edge), the engine along the face. Dromund Kaas gains from it because its 3.1 GB
+.bsp ran out of memory; Naboo's 0.9 GB fits.
+
+Merged engine (605d5a448) against the one before it (8ebf14b9d + r_tworldThreads), dedicated server on Naboo,
+31 bots, alternating, nothing else running: 7.14 vs 6.86 ms per server frame (old vs new), 2.45 vs 2.52 us per
+trace, hitch reports 1/24/2 vs 0/2/0 - no difference beyond run-to-run noise. Client runs (30 bots + client,
+1080p) vary by about 25 % between identical runs; a desktop recorder (ffmpeg gdigrab) and a parallel build had
+slowed every measurement between 18:29 and 22:57.
+
+Tools: collision_variant.sh (full / shared), engine_variant.sh (new / old), engine_ab_chain*.sh, shared_ab_chain.sh.
