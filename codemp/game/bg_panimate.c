@@ -2546,6 +2546,19 @@ int BG_NamedAnim( int animIndex, const char *name )
 	return -1;
 }
 
+int BG_NamedAnimFallback( int animIndex, int anim )
+{
+	if ( anim < ANIM_NAMED_FIRST )
+	{
+		return anim;
+	}
+	if ( BG_ValidAnim( animIndex, anim ) )
+	{
+		return bgAllAnims[animIndex].named[anim - ANIM_NAMED_FIRST].fallback;
+	}
+	return BOTH_STAND1;
+}
+
 const char *BG_AnimNameOf( int animIndex, int anim )
 {
 	if ( anim >= 0 && anim < MAX_ANIMATIONS )
@@ -2852,6 +2865,41 @@ int BG_ParseAnimationFile(const char *filename, animation_t *animset, qboolean i
 			{
 				memcpy( bgAllAnims[nextIndex].named, named, sizeof( namedAnim_t ) * numNamed );
 				bgAllAnims[nextIndex].numNamed = numNamed;
+				int k;
+				for ( k = 0; k < numNamed; k++ )
+				{	// the stock animation others are shown in its place: one on the same frames, its alias, by its kind
+					animation_t	*me = &animset[ANIM_NAMED_FIRST + k];
+					const char	*nm = named[k].name;
+					int			fb = -1, a, m;
+
+					for ( a = 0; a < MAX_ANIMATIONS && fb < 0; a++ )
+					{
+						if ( animset[a].numFrames > 0 && animset[a].firstFrame == me->firstFrame && animset[a].numFrames == me->numFrames )
+						{
+							fb = a;
+						}
+					}
+					for ( m = 0; fb < 0 && bgSwtorAlias[m][0]; m++ )
+					{
+						if ( !Q_stricmp( bgSwtorAlias[m][0], nm ) )
+						{
+							a = GetIDForString( animTable, bgSwtorAlias[m][1] );
+							if ( a >= 0 && animset[a].numFrames > 0 )
+							{
+								fb = a;
+							}
+						}
+					}
+					if ( fb < 0 )
+					{
+						a = Q_stristr( nm, "death" ) ? BOTH_DEATH1 : ( Q_stristr( nm, "damage" ) || Q_stristr( nm, "pain" ) ) ? BOTH_PAIN1
+							: Q_stristr( nm, "attack" ) || Q_stristr( nm, "kick" ) || Q_stristr( nm, "punch" ) ? BOTH_ATTACK1
+							: Q_stristr( nm, "jump" ) ? BOTH_JUMP1 : Q_stristr( nm, "run" ) ? BOTH_RUN1
+							: Q_stristr( nm, "walk" ) ? BOTH_WALK1 : BOTH_STAND1;
+						fb = animset[a].numFrames > 0 ? a : BOTH_STAND1;
+					}
+					bgAllAnims[nextIndex].named[k].fallback = fb;
+				}
 			}
 			BG_BehaviorLoad( nextIndex, filename );	//its behavior (bg_behavior.c)
 		}

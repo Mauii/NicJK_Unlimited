@@ -37,6 +37,7 @@ set(MPGameGameFiles
 	"${MPDir}/game/ai_wpnav.c"
 	"${MPDir}/game/AnimalNPC.c"
 	"${MPDir}/game/bg_behavior.c"
+	"${MPDir}/game/bg_weapondefs.c"
 	"${MPDir}/game/bg_animremap.c"
 	"${MPDir}/game/bg_g2_utils.c"
 	"${MPDir}/game/bg_misc.c"

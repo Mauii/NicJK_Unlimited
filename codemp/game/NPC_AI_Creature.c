@@ -766,10 +766,22 @@ static void Creature_StartAttack( int index )
 	creatureAttack_t	*a = &info->creatureAttacks[index];
 	int					length = 0;
 
+	info->creatureAttackUpper = 0;
 	if ( a->anim > 0 )
-	{
-		NPC_SetAnim( self, SETANIM_BOTH, a->anim, SETANIM_FLAG_OVERRIDE | SETANIM_FLAG_HOLD );
-		length = self->client->ps.legsTimer;
+	{//SWTOR's actions: an upper-body one plays there and the legs go on (not a leap: that is the whole body)
+		int flags = BG_ActionFlagsOf( self->localAnimIndex, a->anim );
+
+		if ( flags >= 0 && !( flags & BEH_ACT_FULLBODY ) && !self->noLumbar && a->leap <= 0 )
+		{
+			info->creatureAttackUpper = 1;
+			NPC_SetAnim( self, SETANIM_TORSO, a->anim, SETANIM_FLAG_OVERRIDE | SETANIM_FLAG_HOLD );
+			length = self->client->ps.torsoTimer;
+		}
+		else
+		{
+			NPC_SetAnim( self, SETANIM_BOTH, a->anim, SETANIM_FLAG_OVERRIDE | SETANIM_FLAG_HOLD );
+			length = self->client->ps.legsTimer;
+		}
 	}
 	if ( length <= 0 )
 	{//(no such animation in its set: the attack still has its moments)
@@ -884,13 +896,28 @@ Creature_JumpUp
 Its enemy up on something near (a ledge, a crate) it cannot walk up to: a jump onto it, aimed like a pounce.
 -------------------------
 */
+/* does it leap - a leap attack of its own (SWTOR's beasts that pounce, a leaping class) */
+static qboolean Creature_CanLeap( gentity_t *self )
+{
+	int i;
+
+	for ( i = 0; i < NPCS.NPCInfo->numCreatureAttacks; i++ )
+	{
+		if ( NPCS.NPCInfo->creatureAttacks[i].leap > 0 )
+		{
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
 static qboolean Creature_JumpUp( gentity_t *self, gentity_t *enemy )
 {
 	vec3_t	vel, d;
 	float	h, speed;
 
-	if ( self->client->ps.groundEntityNum == ENTITYNUM_NONE || !TIMER_Done( self, "creatureJump" ) )
-	{
+	if ( self->client->ps.groundEntityNum == ENTITYNUM_NONE || !TIMER_Done( self, "creatureJump" ) || !Creature_CanLeap( self ) )
+	{//(only what leaps in SWTOR jumps at its enemy: a soldier does not)
 		return qfalse;
 	}
 	//(its enemy in the air too - a jump: it leaps to snatch it out of the sky; the owner liked that)
@@ -1081,16 +1108,38 @@ No sliding sideways towards something it does not face.
 */
 static qboolean creatureWalking;	// (this step a walk, not a run: Creature_Wander)
 
+/* SWTOR's lock-on: fighting, close, its enemy in sight - it keeps its enemy before it (it has a run-back loop of its
+   own: it backs off facing it; a beast without one turns where it goes) */
+static qboolean Creature_LockOn( gentity_t *self )
+{
+	gNPC_t *info = NPCS.NPCInfo;
+
+	if ( !info->creatureStrafe )
+	{
+		info->creatureStrafe = BG_BehaviorCanStrafe( self->localAnimIndex ) ? 2 : 1;
+	}
+	return (qboolean)( info->creatureStrafe == 2 && self->enemy && self->enemy->inuse && self->enemy->health > 0
+					   && DistanceSquared( self->r.currentOrigin, self->enemy->r.currentOrigin ) < 640 * 640
+					   && NPC_ClearLOS4( self->enemy ) );
+}
+
 static void Creature_WalkYaw( gentity_t *self, float yaw )
 {
 	vec3_t	ang, fwd;
 	float	delta = fabs( AngleSubtract( yaw, self->client->ps.viewangles[YAW] ) );
 	float	pace = 1.0f;
 
+	// (SWTOR's lock-on, as its locomotion network does it: it faces the way it goes - its legs - and its upper body turns
+	// back to its enemy, the client's ad_mv_*_yaw layers. Backing off facing its enemy only when it means to back off:
+	// taken as "the way it goes points away" it turned round and stood still whenever its steering swung - it shook)
+	(void)Creature_LockOn;
+	// (it paces itself - slower in turns, its walk, its closing in: the game's own NPC brakes - stopped dead when its
+	// way is 45 degrees off where it faces, crawling near its goal - made it stop and go; combatMove keeps them off)
+	NPCS.NPCInfo->combatMove = qtrue;
 	NPCS.NPCInfo->desiredYaw = AngleNormalize360( yaw );
 	NPCS.ucmd.rightmove = 0;
-	if ( delta > 70.0f )
-	{
+	if ( delta > 100.0f )
+	{//(far off its side: it turns where it stands first)
 		NPCS.ucmd.forwardmove = 0;
 		return;
 	}
@@ -1105,7 +1154,11 @@ static void Creature_WalkYaw( gentity_t *self, float yaw )
 			pace = 1.0f;
 		}
 	}
-	NPCS.ucmd.forwardmove = (signed char)( 127.0f * pace * ( 0.35f + 0.65f * cos( DEG2RAD( delta ) ) ) );
+	{//(slower the more it still has to turn - fading to a stand at 100 degrees, not stopping dead at a line: a stop
+	 //and go when the way it goes swings about that line)
+		float fade = delta <= 40.0f ? 1.0f : ( 100.0f - delta ) / 60.0f;
+		NPCS.ucmd.forwardmove = (signed char)( 127.0f * pace * fade * ( 0.35f + 0.65f * cos( DEG2RAD( delta ) ) ) );
+	}
 	NPCS.ucmd.buttons &= ~BUTTON_WALKING;
 }
 
@@ -1213,6 +1266,38 @@ static int Creature_Chase( float stopAt )
 	if ( Creature_JumpUp( self, enemy ) )
 	{
 		return 5;
+	}
+	if ( enemy->client && NPC_ClearLOS4( enemy ) )
+	{//it cuts its enemy off: where its enemy will be by the time it gets there (as far as it can see it going), not
+	 //where it is - it does not walk the way its enemy went
+		vec3_t	vel, lead;
+		float	speed = NPCS.NPCInfo->stats.runSpeed > 0 ? NPCS.NPCInfo->stats.runSpeed : 200.0f;
+		float	t = Distance( self->r.currentOrigin, enemy->r.currentOrigin ) / speed;
+
+		VectorCopy( enemy->client->ps.velocity, vel );
+		vel[2] = 0;
+		if ( t > 1.5f )
+		{
+			t = 1.5f;
+		}
+		VectorMA( enemy->r.currentOrigin, t, vel, lead );
+		if ( Distance( lead, enemy->r.currentOrigin ) > 320.0f )
+		{//(not further on than it can trust)
+			vec3_t d;
+			VectorSubtract( lead, enemy->r.currentOrigin, d );
+			VectorNormalize( d );
+			VectorMA( enemy->r.currentOrigin, 320.0f, d, lead );
+		}
+		if ( VectorLengthSquared( vel ) > 40 * 40 )
+		{
+			Creature_OriginAt( self, lead, target );
+			target[2] += enemy->r.mins[2];
+			if ( Creature_CanWalk( self, target, Creature_DropFor( self, target ), STEPSIZE, self->r.maxs[0] + 8 )
+				&& Creature_Steer( target ) )
+			{
+				return 1;
+			}
+		}
 	}
 	Creature_OriginAt( self, enemy->r.currentOrigin, target );
 	target[2] += enemy->r.mins[2];
@@ -1575,7 +1660,30 @@ static void Creature_Combat( void )
 		return;
 	}
 
-	NPC_FaceEnemy( qtrue );
+	{//it turns to where its enemy will be when its blow lands (its attacks' moment of contact, and a moment to
+	 //react), not where it is: a blow aimed at where it was misses one on the move
+		vec3_t	lead, vel;
+		float	t = 0, n = 0, d = Distance( self->r.currentOrigin, enemy->r.currentOrigin );
+		int		k;
+
+		for ( k = 0; k < NPCS.NPCInfo->numCreatureAttacks; k++ )
+		{
+			const creatureAttack_t *a = &NPCS.NPCInfo->creatureAttacks[k];
+			if ( Creature_AttackUsable( a ) && !a->missile && a->leap <= 0 && d <= a->range * 1.5f )
+			{
+				t += a->hit;
+				n++;
+			}
+		}
+		CalcEntitySpot( enemy, SPOT_HEAD_LEAN, lead );
+		if ( n > 0 && enemy->client && g_npcSmart.integer )
+		{
+			VectorCopy( enemy->client->ps.velocity, vel );
+			vel[2] = 0;
+			VectorMA( lead, ( t / n ) * 0.001f + 0.1f, vel, lead );
+		}
+		NPC_FacePosition( lead, qtrue );
+	}
 	if ( TIMER_Done2( self, "takingPain", qtrue ) )
 	{
 		NPCS.NPCInfo->localState = LSTATE_CLEAR;
@@ -1592,10 +1700,44 @@ static void Creature_Combat( void )
 		Creature_StartAttack( index );
 		return;
 	}
-	if ( dist > self->r.maxs[0] + enemy->r.maxs[0] + 12 )
-	{//nothing it has would land from here: in closer
-		NPCS.NPCInfo->combatMove = qtrue;
-		Creature_Move( self->r.maxs[0] + enemy->r.maxs[0] + 12 );
+	{//nothing it has would land from here: in closer - smoothly. It stopped dead at the line and ran again the moment its
+	 //enemy stepped off it; then, faster than its enemy, it ran into its back - its box against the other's, stopped dead,
+	 //off again: stop, run, stop a few times a second. Now it holds just off where their boxes meet (that is further off
+	 //across a corner) and goes at its enemy's own pace, plus what is left to close - it walks with its enemy, no sprints
+		vec3_t	to, ev;
+		float	sum = self->r.maxs[0] + enemy->r.maxs[0], m, touch, hold, closeAt, pull = 0;
+		qboolean closing = !TIMER_Done( self, "creatureClosing" );
+
+		VectorSubtract( enemy->r.currentOrigin, self->r.currentOrigin, to );
+		to[2] = 0;
+		VectorNormalize( to );
+		m = fabs( to[0] ) > fabs( to[1] ) ? fabs( to[0] ) : fabs( to[1] );
+		touch = m > 0.5f ? sum / m : sum;				// (where the boxes meet, this way round)
+		hold = touch + 4.0f;
+		closeAt = touch + 12.0f;
+		if ( enemy->client )
+		{
+			VectorCopy( enemy->client->ps.velocity, ev );
+			ev[2] = 0;
+			pull = DotProduct( ev, to );					// (+: it pulls away)
+		}
+		if ( dist > closeAt || ( closing && ( dist > hold || pull > 20.0f ) ) )
+		{
+			float	run = NPCS.NPCInfo->stats.runSpeed > 0 ? NPCS.NPCInfo->stats.runSpeed : 200.0f, want, pace;
+
+			TIMER_Set( self, "creatureClosing", 300 );
+			NPCS.NPCInfo->combatMove = qtrue;
+			Creature_Move( touch );
+			if ( g_npcSmart.integer && enemy->client )
+			{
+				want = ( pull > 0 ? pull : 0 ) + ( dist - hold ) * 5.0f;	// (the gap closed in a fifth of a second)
+				pace = want / run;
+				if ( pace < 0 ) pace = 0;
+				if ( pace > 1.0f ) pace = 1.0f;
+				NPCS.ucmd.forwardmove = (signed char)( NPCS.ucmd.forwardmove * pace );
+				NPCS.ucmd.rightmove = (signed char)( NPCS.ucmd.rightmove * pace );
+			}
+		}
 	}
 }
 
@@ -1614,14 +1756,19 @@ void NPC_Creature_Pain( gentity_t *self, gentity_t *attacker, int damage )
 	}
 	if ( damage >= 10 && TIMER_Done( self, "attacking" ) && TIMER_Done( self, "takingPain" ) )
 	{
-		int pain = BG_NamedAnim( self->localAnimIndex, Q_irand( 0, 1 ) ? "dg_damage_1" : "dg_damage_2" );
+		int flags = BEH_ACT_FULLBODY, crit = self->health * 10 < self->client->ps.stats[STAT_MAX_HEALTH] * 3;
+		int pain = BG_ActionAnim( self->localAnimIndex, crit ? "CritDamage" : "Damage", &self->client->ps,
+								  BEH_STANCE_COMBAT, Q_irand( 0, 99 ), &flags, NULL );	// (SWTOR's actions)
+		int parts = ( !( flags & BEH_ACT_FULLBODY ) && !self->noLumbar ) ? SETANIM_TORSO : SETANIM_BOTH;
 
-		if ( pain < 0 )
+		if ( pain < 0 && crit )
 		{
-			pain = BG_NamedAnim( self->localAnimIndex, "dg_damage_1" );
+			pain = BG_ActionAnim( self->localAnimIndex, "Damage", &self->client->ps, BEH_STANCE_COMBAT, Q_irand( 0, 99 ),
+								  &flags, NULL );
 		}
-		NPC_SetAnim( self, SETANIM_BOTH, pain >= 0 ? pain : BOTH_PAIN1, SETANIM_FLAG_OVERRIDE | SETANIM_FLAG_HOLD );
-		TIMER_Set( self, "takingPain", self->client->ps.legsTimer > 0 ? self->client->ps.legsTimer : 500 );
+		NPC_SetAnim( self, parts, pain >= 0 ? pain : BOTH_PAIN1, SETANIM_FLAG_OVERRIDE | SETANIM_FLAG_HOLD );
+		TIMER_Set( self, "takingPain", parts == SETANIM_TORSO ? ( self->client->ps.torsoTimer > 0 ? self->client->ps.torsoTimer : 500 )
+								  : ( self->client->ps.legsTimer > 0 ? self->client->ps.legsTimer : 500 ) );
 		if ( self->NPC )
 		{
 			self->NPC->localState = LSTATE_WAITING;
@@ -1650,6 +1797,10 @@ void NPC_BSCreature_Default( void )
 		if ( !TIMER_Done( NPCS.NPC, "attacking" ) )
 		{//in the middle of an attack: committed to it (no turning), its parts hit what they go through
 			Creature_AttackThink();
+			if ( NPCS.NPCInfo->creatureAttackUpper && NPCS.NPC->enemy )
+			{//(an upper-body one: its legs keep up with its enemy)
+				Creature_Move( NPCS.NPC->r.maxs[0] + NPCS.NPC->enemy->r.maxs[0] + 12 );
+			}
 		}
 		else
 		{
@@ -1663,5 +1814,24 @@ void NPC_BSCreature_Default( void )
 		Creature_Wander();
 	}
 
+	// what it looks at (the clients turn its head there - cg_pose.c): its enemy
+	if ( NPCS.NPC->enemy && NPCS.NPC->enemy->inuse && !( NPCS.NPC->client->ps.eFlags2 & EF2_HELD_BY_MONSTER ) )
+	{
+		NPCS.NPC->client->ps.hasLookTarget = qtrue;
+		NPCS.NPC->client->ps.lookTarget = NPCS.NPC->enemy->s.number;
+	}
+	else if ( !( NPCS.NPC->client->ps.eFlags2 & EF2_HELD_BY_MONSTER ) )
+	{
+		NPCS.NPC->client->ps.hasLookTarget = qfalse;
+		NPCS.NPC->client->ps.lookTarget = ENTITYNUM_NONE;
+	}
+
 	NPC_UpdateAngles( qtrue, qtrue );
+	if ( g_npcSmart.integer > 2 && NPCS.NPC->enemy )
+	{//(tests: every think - how it moves when it fights)
+		Com_Printf( "melee %s t %d: speed %.0f fwd %d right %d yaw %.0f wants %.0f dist %.0f attacking %d\n", NPCS.NPC->NPC_type,
+			level.time, VectorLength( NPCS.NPC->client->ps.velocity ), NPCS.ucmd.forwardmove, NPCS.ucmd.rightmove,
+			NPCS.NPC->client->ps.viewangles[YAW], NPCS.NPCInfo->desiredYaw,
+			Distance( NPCS.NPC->r.currentOrigin, NPCS.NPC->enemy->r.currentOrigin ), !TIMER_Done( NPCS.NPC, "attacking" ) );
+	}
 }

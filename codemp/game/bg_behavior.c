@@ -19,7 +19,8 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 */
 
 /*
-NicJK animation system: behaviors.
+NicJK animation system: behaviors - SWTOR's way (its action manager, /anim/humanoid/am_humanoid.xml: inputs, masks,
+actions; its locomotion networks: states by speed and the inputs).
 
 A behavior says what a body plays, chosen from how it moves - like a game's behavior graph: states, each with the
 conditions it holds under and the animations it plays (by name: SWTOR's), transitions between states that play an
@@ -40,6 +41,19 @@ The form:
 		fidget <ms> <name> <name> ...	about every <ms> standing in this state, one of these once
 	transition <from> <to> { anim <name> ... }	played once when it goes from one state to the other ("*": any;
 										several: idle,ready,walk)
+	inherit default						the built-in one too, after its own lines (its own win)
+	mask upperbody <bone>				SWTOR's upper body: the bone it hangs from (an upper-body action plays there,
+										the legs go on moving) - default lower_lumbar (the game's models)
+	action <Name> [flags] { <lines> }	what the game asks for by SWTOR's action names (Attack, Damage, Death,
+										KnockDown, GetUp, Jump, Land, Emote ...): its lines as a state's ("if"
+										conditions; anim: the animations it may play - one of those the model has,
+										as asked); several lines of one name: the first whose conditions hold.
+										Flags: fullBody (else the upper body, as SWTOR's actions), loop, locked
+										(it cannot move), blendIn <s>, blendOut <s>
+
+Inputs (SWTOR's names, conditions as variables - if Weapon == rifle): Stance (Normal, Ready, Combat), Weapon
+(unarmed saber 2saber pole pistol 2pistol rifle sniper bfg), Posture (Upright, Crouch, KnockedDown), BrainState
+(Lucid, Stunned, Dead).
 
 Variables: speed (along the ground), forward (along its facing; less than 0 backwards), side (to its right), up
 (vertical speed), ground (1 on the ground), alert (1 an enemy about), water (0-3), turn (degrees a second, more than
@@ -67,8 +81,14 @@ Every animation's own speed: a named walk or run plays at the speed the body rea
 #define BEH_MAX_ANIMS			8
 #define BEH_NAME				48
 
-enum { BV_SPEED, BV_FORWARD, BV_SIDE, BV_UP, BV_GROUND, BV_ALERT, BV_WATER, BV_TURN, BV_MAX };
-static const char *bvNames[BV_MAX] = { "speed", "forward", "side", "up", "ground", "alert", "water", "turn" };
+enum { BV_SPEED, BV_FORWARD, BV_SIDE, BV_UP, BV_GROUND, BV_ALERT, BV_WATER, BV_TURN, BV_STANCE, BV_WEAPON, BV_POSTURE,
+	   BV_BRAIN, BV_SIDEWAYS, BV_MAX };
+static const char *bvNames[BV_MAX] = { "speed", "forward", "side", "up", "ground", "alert", "water", "turn", "Stance",
+									   "Weapon", "Posture", "BrainState", "sideways" };
+// (SWTOR's input values, by name)
+static const char *bvStance[] = { "Normal", "Ready", "Combat", NULL };
+static const char *bvPosture[] = { "Upright", "Crouch", "KnockedDown", NULL };
+static const char *bvBrain[] = { "Lucid", "Stunned", "Dead", NULL };
 enum { OP_LT, OP_GT, OP_LE, OP_GE, OP_EQ, OP_NE };
 
 typedef struct {
@@ -94,10 +114,21 @@ typedef struct {
 	int			numAnims;
 } behTrans_t;
 
+#define BEH_MAX_ACTIONS			32
+typedef struct {
+	char		name[BEH_NAME];
+	int			flags;					// BEH_ACT_*
+	int			blendIn, blendOut;		// ms
+	behState_t	v;						// its conditions and animations
+} behAction_t;
+
 typedef struct {
 	char		file[MAX_QPATH];
 	int			blend;
 	float		walkrun;
+	char		maskUpper[MAX_QPATH];	// the upper body's bone ("": lower_lumbar)
+	behAction_t	actions[BEH_MAX_ACTIONS];
+	int			numActions;
 	behState_t	states[BEH_MAX_STATES];
 	int			numStates;
 	behTrans_t	trans[BEH_MAX_TRANS];
@@ -111,8 +142,8 @@ static char			setBehaviorFile[MAX_ANIM_FILES][MAX_QPATH];	// (the set it was fou
 
 // the weapon sets ({weapon})
 #define BEH_WEAPONS		9
-static const char *behWeapons[BEH_WEAPONS] = { "unarmed", "saber", "2saber", "pole", "pistol", "2pistol", "rifle",
-											   "sniper", "bfg" };
+static const char *behWeapons[BEH_WEAPONS + 1] = { "unarmed", "saber", "2saber", "pole", "pistol", "2pistol", "rifle",
+												   "sniper", "bfg", NULL };
 
 // resolved animations: per set, per state (and fidget / transition), per weapon set - (-2: not yet)
 static short	resState[MAX_ANIM_FILES][BEH_MAX_STATES][BEH_WEAPONS];
@@ -152,7 +183,10 @@ static const char *behDefault =
 	"transition idle ready { anim cb_enter }\n"
 	"transition ready idle { anim cb_exit }\n"
 	"transition fall,jump idle,ready,walk,walkAlert,walkBack { anim mv_{weapon}_jump_end mv_jump_end }\n"
-	"transition fall,jump run,runAlert,runBack { anim mv_{weapon}_run_jump_end mv_run_jump_end }\n";
+	"transition fall,jump run,runAlert,runBack { anim mv_{weapon}_run_jump_end mv_run_jump_end }\n"
+	"action Damage fullBody blendIn 0.1 { anim dg_damage_1 dg_damage_2 dg_damage_3 }\n"
+	"action CritDamage fullBody blendIn 0.1 { anim dg_crit_damage_1 dg_crit_damage_2 dg_damage_1 }\n"
+	"action Death fullBody blendIn 0.1 { anim dg_death_1 dg_death_2 dg_death_3 }\n";
 
 static void Beh_Word( char *out, const char *tok )
 {//a name, a trailing ';' dropped
@@ -172,6 +206,9 @@ static qboolean Beh_Keyword( const char *t )
 					   || !strcmp( t, "}" ) || !strcmp( t, ";" ) );
 }
 
+/* a block's body, after its '{' */
+static void Beh_ParseBody( const char **p, const char *file, behState_t *st, behTrans_t *tr );
+
 /* the block of a state or a transition: { ... } */
 static void Beh_ParseBlock( const char **p, const char *file, behState_t *st, behTrans_t *tr )
 {
@@ -182,7 +219,13 @@ static void Beh_ParseBlock( const char **p, const char *file, behState_t *st, be
 		Com_Printf( S_COLOR_YELLOW "WARNING: %s: '{' expected, found '%s'\n", file, t );
 		return;
 	}
-	t = COM_ParseExt( p, qtrue );
+	Beh_ParseBody( p, file, st, tr );
+}
+
+static void Beh_ParseBody( const char **p, const char *file, behState_t *st, behTrans_t *tr )
+{
+	const char *t = COM_ParseExt( p, qtrue );
+
 	while ( t[0] && strcmp( t, "}" ) )
 	{
 		if ( !strcmp( t, ";" ) )
@@ -211,6 +254,27 @@ static void Beh_ParseBlock( const char **p, const char *file, behState_t *st, be
 				  : !strcmp( op, ">=" ) ? OP_GE : !strcmp( op, "!=" ) ? OP_NE : OP_EQ;
 			c->walkrun = (qboolean)!Q_stricmpn( t, "walkrun", 7 );
 			c->value = c->walkrun ? 0 : atof( t );
+			if ( !c->walkrun && ( ( t[0] >= 'a' && t[0] <= 'z' ) || ( t[0] >= 'A' && t[0] <= 'Z' ) || t[0] == '2' ) )
+			{//an input's value by its name (Weapon == rifle, Stance != Normal)
+				const char	**names = c->var == BV_STANCE ? bvStance : c->var == BV_WEAPON ? behWeapons
+									: c->var == BV_POSTURE ? bvPosture : c->var == BV_BRAIN ? bvBrain : NULL;
+				char		val[BEH_NAME];
+				int			n;
+
+				Beh_Word( val, t );
+				for ( n = 0; names && names[n]; n++ )
+				{
+					if ( !Q_stricmp( names[n], val ) )
+					{
+						c->value = n;
+						break;
+					}
+				}
+				if ( names && !names[n] )
+				{
+					Com_Printf( S_COLOR_YELLOW "WARNING: %s: '%s' is not a value of %s\n", file, val, var );
+				}
+			}
 			if ( c->var < 0 )
 			{
 				Com_Printf( S_COLOR_YELLOW "WARNING: %s: no variable named '%s'\n", file, var );
@@ -270,14 +334,23 @@ static void Beh_ParseBlock( const char **p, const char *file, behState_t *st, be
 	}
 }
 
+static void Beh_ParseText( behavior_t *b, const char *text, const char *file );
+
 static void Beh_Parse( behavior_t *b, const char *text, const char *file )
 {
-	const char *p = text;
-	const char *t;
-
 	memset( b, 0, sizeof( *b ) );
 	Q_strncpyz( b->file, file, sizeof( b->file ) );
 	b->blend = 250;
+	Beh_ParseText( b, text, file );
+}
+
+/* (inherit default: the built-in one after its own lines - its own come first, so they win) */
+static void Beh_ParseText( behavior_t *b, const char *text, const char *file )
+{
+	const char	*p = text;
+	const char	*t;
+	qboolean	inherit = qfalse;
+
 	COM_BeginParseSession( file );
 	while ( 1 )
 	{
@@ -286,7 +359,11 @@ static void Beh_Parse( behavior_t *b, const char *text, const char *file )
 		{
 			break;
 		}
-		if ( !Q_stricmp( t, "blend" ) )
+		if ( !Q_stricmp( t, "inherit" ) )
+		{
+			inherit = (qboolean)!Q_stricmp( COM_ParseExt( &p, qtrue ), "default" );
+		}
+		else if ( !Q_stricmp( t, "blend" ) )
 		{
 			b->blend = atoi( COM_ParseExt( &p, qtrue ) );
 		}
@@ -301,6 +378,38 @@ static void Beh_Parse( behavior_t *b, const char *text, const char *file )
 			Beh_Word( st->name, COM_ParseExt( &p, qtrue ) );
 			Beh_ParseBlock( &p, file, st, NULL );
 		}
+		else if ( !Q_stricmp( t, "mask" ) )
+		{
+			char which[BEH_NAME];
+
+			Q_strncpyz( which, COM_ParseExt( &p, qtrue ), sizeof( which ) );
+			t = COM_ParseExt( &p, qtrue );
+			if ( !Q_stricmp( which, "upperbody" ) )
+			{
+				Q_strncpyz( b->maskUpper, t, sizeof( b->maskUpper ) );
+			}
+		}
+		else if ( !Q_stricmp( t, "action" ) && b->numActions < BEH_MAX_ACTIONS )
+		{
+			behAction_t *a = &b->actions[b->numActions++];
+
+			Beh_Word( a->name, COM_ParseExt( &p, qtrue ) );
+			a->blendIn = 200;					// (SWTOR's header: blendInTime 0.2, blendOutTime 0.4)
+			a->blendOut = 400;
+			t = COM_ParseExt( &p, qtrue );
+			while ( t[0] && strcmp( t, "{" ) )
+			{
+				if ( !Q_stricmp( t, "fullBody" ) ) a->flags |= BEH_ACT_FULLBODY;
+				else if ( !Q_stricmp( t, "upperBody" ) ) a->flags &= ~BEH_ACT_FULLBODY;
+				else if ( !Q_stricmp( t, "loop" ) || !Q_stricmp( t, "ambient" ) ) a->flags |= BEH_ACT_LOOP;
+				else if ( !Q_stricmp( t, "locked" ) ) a->flags |= BEH_ACT_LOCKED;
+				else if ( !Q_stricmp( t, "blendIn" ) ) a->blendIn = (int)( atof( COM_ParseExt( &p, qtrue ) ) * 1000 );
+				else if ( !Q_stricmp( t, "blendOut" ) ) a->blendOut = (int)( atof( COM_ParseExt( &p, qtrue ) ) * 1000 );
+				else Com_Printf( S_COLOR_YELLOW "WARNING: %s: action %s: unknown '%s'\n", file, a->name, t );
+				t = COM_ParseExt( &p, qtrue );
+			}
+			Beh_ParseBody( &p, file, &a->v, NULL );
+		}
 		else if ( !Q_stricmp( t, "transition" ) && b->numTrans < BEH_MAX_TRANS )
 		{
 			behTrans_t *tr = &b->trans[b->numTrans++];
@@ -313,6 +422,10 @@ static void Beh_Parse( behavior_t *b, const char *text, const char *file )
 		{
 			Com_Printf( S_COLOR_YELLOW "WARNING: %s: unknown '%s'\n", file, t );
 		}
+	}
+	if ( inherit && text != behDefault )
+	{
+		Beh_ParseText( b, behDefault, file );
 	}
 }
 
@@ -555,8 +668,19 @@ What its behavior plays now (an animation number), or -1 (it has none, or nothin
 hold it (a transition, a fidget) - the state is chosen again after it.
 -------------------------
 */
+qboolean BG_InKnockDown( int anim );
+
+/* the inputs that are not movement: Weapon, Posture, BrainState (Stance: the caller's) */
+static void Beh_Inputs( const playerState_t *ps, int stance, float *v )
+{
+	v[BV_STANCE] = stance;
+	v[BV_WEAPON] = BG_BehaviorWeapon( ps );
+	v[BV_POSTURE] = BG_InKnockDown( ps->legsAnim ) ? 2 : ( ps->pm_flags & PMF_DUCKED ) ? 1 : 0;
+	v[BV_BRAIN] = ( ps->stats[STAT_HEALTH] <= 0 || ps->pm_type == PM_DEAD ) ? 2 : 0;
+}
+
 int BG_BehaviorPick( int animIndex, int entNum, int time, const playerState_t *ps, float speed, qboolean alert,
-					 int waterLevel, int *once )
+					 int waterLevel, int stance, int *once )
 {
 	behavior_t	*b = Beh_Of( animIndex );
 	behEnt_t	*e;
@@ -567,6 +691,15 @@ int BG_BehaviorPick( int animIndex, int entNum, int time, const playerState_t *p
 	*once = 0;
 	if ( !b || entNum < 0 || entNum >= MAX_GENTITIES )
 	{
+#ifdef _GAME
+		static int warned;
+		if ( warned++ < 5 )
+		{
+			Com_Printf( "behavior: none for set %d (%s; loaded for %s)\n", animIndex,
+				animIndex >= 0 && animIndex < MAX_ANIM_FILES ? bgAllAnims[animIndex].filename : "?",
+				animIndex >= 0 && animIndex < MAX_ANIM_FILES ? setBehaviorFile[animIndex] : "?" );
+		}
+#endif
 		return -1;
 	}
 	e = &behEnts[entNum];
@@ -596,6 +729,8 @@ int BG_BehaviorPick( int animIndex, int entNum, int time, const playerState_t *p
 	v[BV_ALERT] = alert ? 1 : 0;
 	v[BV_WATER] = waterLevel;
 	v[BV_TURN] = e->turn;
+	v[BV_SIDEWAYS] = fabs( v[BV_SIDE] ) - fabs( v[BV_FORWARD] );	// (more than 0: it moves more sideways than on)
+	Beh_Inputs( ps, stance, v );
 
 	walkrun = b->walkrun;
 	if ( walkrun <= 0 )
@@ -634,6 +769,14 @@ int BG_BehaviorPick( int animIndex, int entNum, int time, const playerState_t *p
 	}
 	if ( i == b->numStates )
 	{
+#ifdef _GAME
+		static int warned;
+		if ( warned++ < 5 )
+		{
+			Com_Printf( "behavior %s (set %d, %d named): no state fits (%d states, weapon %d, speed %.0f, alert %.0f)\n",
+				b->file, animIndex, bgAllAnims[animIndex].numNamed, b->numStates, weapon, v[BV_SPEED], v[BV_ALERT] );
+		}
+#endif
 		return -1;
 	}
 	anim = resState[animIndex][i][weapon];
@@ -685,3 +828,209 @@ int BG_BehaviorPick( int animIndex, int entNum, int time, const playerState_t *p
 	}
 	return anim;
 }
+
+/*
+-------------------------
+SWTOR's upper body and actions
+-------------------------
+*/
+const char *BG_TorsoBone( int animIndex )
+{
+	behavior_t *b = Beh_Of( animIndex );
+
+	return ( b && b->maskUpper[0] ) ? b->maskUpper : "lower_lumbar";
+}
+
+/* is this one of the names an action line lists ({weapon}: any weapon's, or without it)? */
+static qboolean Beh_Lists( const behState_t *v, const char *name )
+{
+	int k, w;
+
+	for ( k = 0; k < v->numAnims; k++ )
+	{
+		const char *x = strstr( v->anims[k], "{weapon}" );
+
+		if ( !x )
+		{
+			if ( !Q_stricmp( v->anims[k], name ) )
+			{
+				return qtrue;
+			}
+			continue;
+		}
+		for ( w = 0; w <= BEH_WEAPONS; w++ )
+		{
+			char	full[BEH_NAME * 2];
+			int		pre = (int)( x - v->anims[k] );
+
+			if ( w < BEH_WEAPONS )
+			{
+				Com_sprintf( full, sizeof( full ), "%.*s%s%s", pre, v->anims[k], behWeapons[w], x + 8 );
+			}
+			else
+			{
+				Com_sprintf( full, sizeof( full ), "%.*s%s", pre > 0 ? pre - ( v->anims[k][pre - 1] == '_' ) : 0,
+					v->anims[k], x + 8 + ( pre == 0 && x[8] == '_' ) );
+			}
+			if ( !Q_stricmp( full, name ) )
+			{
+				return qtrue;
+			}
+		}
+	}
+	return qfalse;
+}
+
+int BG_ActionAnim( int animIndex, const char *action, const playerState_t *ps, int stance, int pick, int *flags,
+				   int *blendIn )
+{
+	behavior_t	*b = Beh_Of( animIndex );
+	float		v[BV_MAX];
+	int			i, k, weapon;
+
+	if ( flags ) *flags = 0;
+	if ( blendIn ) *blendIn = 200;
+	if ( !b || !action )
+	{
+		return -1;
+	}
+	memset( v, 0, sizeof( v ) );
+	v[BV_SPEED] = sqrt( ps->velocity[0] * ps->velocity[0] + ps->velocity[1] * ps->velocity[1] );
+	v[BV_UP] = ps->velocity[2];
+	v[BV_GROUND] = ps->groundEntityNum != ENTITYNUM_NONE ? 1 : 0;
+	v[BV_ALERT] = stance > 0 ? 1 : 0;
+	Beh_Inputs( ps, stance, v );
+	weapon = (int)v[BV_WEAPON];
+	for ( i = 0; i < b->numActions; i++ )
+	{
+		behAction_t	*a = &b->actions[i];
+		int			have[BEH_MAX_ANIMS], n = 0;
+
+		if ( Q_stricmp( a->name, action ) || !Beh_Holds( b, &a->v, v, 0 ) )
+		{
+			continue;
+		}
+		for ( k = 0; k < a->v.numAnims; k++ )
+		{//(the ones the model has, as a list: one of them, as asked)
+			int anim = Beh_Resolve( animIndex, &a->v.anims[k], 1, weapon );
+			if ( anim >= 0 )
+			{
+				have[n++] = anim;
+			}
+		}
+		if ( !n )
+		{
+			continue;
+		}
+		if ( flags ) *flags = a->flags;
+		if ( blendIn ) *blendIn = a->blendIn;
+		return have[( pick < 0 ? -pick : pick ) % n];
+	}
+	return -1;
+}
+
+/* can it back off - a run-back / walk-back loop of its own (then it keeps facing what it fights: SWTOR's lock-on). Not
+   SWTOR's mv_run_left / right: those are one-off side steps that carry the body off (played as loops it slides off
+   and jumps back) - SWTOR moves sideways with its legs the way it goes and its upper body turned (ad_mv_*_yaw) */
+qboolean BG_BehaviorCanStrafe( int animIndex )
+{
+	static const char *names[] = { "mv_cb_unarmed_run_back", "mv_cb_run_back", "mv_run_back", "mv_cb_unarmed_walk_back",
+								   "mv_cb_walk_back", "mv_walk_back", NULL };
+	int i;
+
+	for ( i = 0; names[i]; i++ )
+	{
+		if ( BG_NamedAnimOwn( animIndex, names[i] ) >= 0 )
+		{
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+
+int BG_ActionFlagsOf( int animIndex, int anim )
+{
+	behavior_t	*b = Beh_Of( animIndex );
+	const char	*name = BG_AnimNameOf( animIndex, anim );
+	int			i;
+
+	if ( !b || !name || !name[0] )
+	{
+		return -1;
+	}
+	for ( i = 0; i < b->numActions; i++ )
+	{
+		if ( Beh_Lists( &b->actions[i].v, name ) )
+		{
+			return b->actions[i].flags;
+		}
+	}
+	return -1;
+}
+
+/*
+==================
+BG_OwnSkeletonModel
+
+A player model that keeps its own skeleton and animations (as the NicJK NPCs do) instead of the game's _humanoid one:
+its folder holds a behavior.beh (the NicJK exports write it) and its .glm names a GLA that is not _humanoid's.
+modelName: "name" or "name/skin". The answer is kept (the files are read once per name).
+==================
+*/
+#define OWNSKEL_CACHE 64
+static char		ownSkelName[OWNSKEL_CACHE][MAX_QPATH];
+static qboolean	ownSkelIs[OWNSKEL_CACHE];
+static int		ownSkelNum;
+
+qboolean BG_OwnSkeletonModel( const char *modelName )
+{
+	char			name[MAX_QPATH], *slash;
+	fileHandle_t	f;
+	int				i, len;
+	qboolean		is = qfalse;
+
+	if ( !modelName || !modelName[0] )
+	{
+		return qfalse;
+	}
+	Q_strncpyz( name, modelName, sizeof( name ) );
+	slash = strchr( name, '/' );
+	if ( slash )
+	{
+		*slash = 0;
+	}
+	for ( i = 0; i < ownSkelNum; i++ )
+	{
+		if ( !Q_stricmp( ownSkelName[i], name ) )
+		{
+			return ownSkelIs[i];
+		}
+	}
+	len = trap->FS_Open( va( "models/players/%s/behavior.beh", name ), &f, FS_READ );
+	if ( f )
+	{
+		trap->FS_Close( f );
+	}
+	if ( len > 0 )
+	{//(its .glm: "2LGM", version, name[64], the GLA's name[64])
+		char hdr[4 + 4 + 64 + 64];
+		len = trap->FS_Open( va( "models/players/%s/model.glm", name ), &f, FS_READ );
+		if ( f && len >= (int)sizeof( hdr ) )
+		{
+			trap->FS_Read( hdr, sizeof( hdr ), f );
+			hdr[sizeof( hdr ) - 1] = 0;
+			is = (qboolean)( !memcmp( hdr, "2LGM", 4 ) && hdr[72] && !Q_stristr( hdr + 72, "_humanoid" ) );
+		}
+		if ( f )
+		{
+			trap->FS_Close( f );
+		}
+	}
+	if ( ownSkelNum < OWNSKEL_CACHE )
+	{
+		Q_strncpyz( ownSkelName[ownSkelNum], name, MAX_QPATH );
+		ownSkelIs[ownSkelNum++] = is;
+	}
+	return is;
+}
+

@@ -323,6 +323,8 @@ typedef struct
 	int			creatureAttack;		// the attack playing, plus one (0 = none)
 	int			creatureAttackStart;	// (level.time it started)
 	int			creatureAttackLength;
+	int				creatureAttackUpper;	// (that attack plays on the upper body: it goes on moving)
+	int				creatureStrafe;		// 0: not known yet, 1: it cannot, 2: it can (it locks on)
 	int			creatureHitEnts[8];	// what this attack has hit (each once a blow)
 	int			creatureNumHit;
 	int			creatureHit2Done;
